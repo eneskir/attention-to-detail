@@ -31,7 +31,7 @@ In Claude Code, type these two lines:
 Or copy it into your skills folder:
 
 ```
-git clone https://github.com/eneskir/attention-to-detail ~/.claude/skills/attention-to-detail
+git clone https://github.com/eneskir/attention-to-detail "$HOME/.claude/skills/attention-to-detail"
 ```
 
 Another tool: clone it anywhere and tell the tool to read its `SKILL.md` when you say "atd".
