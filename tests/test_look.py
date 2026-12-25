@@ -29,9 +29,20 @@ class PartsTest(unittest.TestCase):
             self.assertEqual(bytes(b ^ mask[i % 4] for i, b in enumerate(body)), b"x" * length)
 
     def test_moved(self):
-        before = {"a": [0, 0, 10, 10], "b": [0, 20, 10, 10], "c": [0, 40, 5, 5]}
-        after = {"a": [0, 0, 10.2, 10], "b": [12, 20, 10, 10], "d": [0, 0, 1, 1]}
+        before = {"a": [0, 0, 10, 10, 1], "b": [0, 20, 10, 10, 1], "c": [0, 40, 5, 5, 1], "box": [0, 0, 50, 50, 0], "lit": [0, 0, 9, 9, 0]}
+        after = {"a": [0, 0, 10.2, 10, 1], "b": [12, 20, 10, 10, 1], "d": [0, 0, 1, 1, 1], "box": [9, 0, 50, 50, 0], "e": [0, 0, 9, 9, 0], "lit": [0, 0, 9, 9, 1]}
         self.assertEqual(look.moved(before, after), ["  b: left 0 to 12", "  gone: c", "  new: d"])
+
+    def test_reading_a_picture(self):
+        """Every way a row can be packed, by hand: 2 by 5, all rows the same colours."""
+        import struct
+        import zlib
+        a, b = (10, 20, 30), (200, 100, 50)
+        step = [y - x for x, y in zip(a, b)]
+        rows = [[0, *a, *b], [1, *a, *step], [2] + [0] * 6, [3, *(v - v // 2 for v in a), *(y - (x + y) // 2 for x, y in zip(a, b))], [4] + [0] * 6]
+        part = lambda kind, body: struct.pack(">I", len(body)) + kind + body + bytes(4)
+        png = bytes(8) + part(b"IHDR", struct.pack(">IIBBBBB", 2, 5, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(bytes(v & 255 for row in rows for v in row)))
+        self.assertEqual(look.pixels_of(png), [a, b] * 5)
 
     def test_width_of_an_svg(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -100,9 +111,9 @@ class BrowserTest(unittest.TestCase):
     def test_the_tour(self):
         """Everything the tour is there for, planted once each in one page."""
         said, pictures = self.look(PAGES / "tour.html", "--width", "1000", "--tour")
-        for line in ("the page is 125 wider than the window", "no sign of focus on 1\n  #find\n", "pointing at #grow", "#grow: width 80 to 84",
+        for line in ("the page is 125 wider than the window", "no sign of focus on 1.\n  #find\n", "pointing at #grow", "#grow: width 80 to 84",
                      "#last \"Three\": its ground sticks out", "#save: width 140 to 90", "the page turned dark or light",
-                     "#find, what is typed: contrast 1", "pictures that keep their own colours, enlarge them: #logo", "nothing moved: #find, #quiet"):
+                     "#find, what is typed: contrast 1", "#logo: hardly visible now, 0% of it stands out", "nothing moved: #quiet"):
             self.assertIn(line, said)
         for start in ("pressed-", "at-375"):
             self.assertTrue([name for name in pictures if name.startswith(start)], start)
@@ -119,6 +130,40 @@ class BrowserTest(unittest.TestCase):
             server.shutdown()
         self.assertIn("Buttons were not pressed", said)
         self.assertNotIn("#save: width", said)
+
+    def page(self, body, *given):
+        """The same look at a small page written here."""
+        with tempfile.TemporaryDirectory() as folder:
+            made = Path(folder) / "page.html"
+            made.write_text(f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Page</title>{body}', encoding="utf-8")
+            return self.look(made, *given)[0]
+
+    def test_a_page_that_is_dark_by_itself(self):
+        self.assertNotIn("Hard to read", self.page("<style>:root{color-scheme:dark}</style><p>Light words on what the browser paints", "--measure"))
+        self.assertIn("contrast 1,", self.page("<style>p{color:#fff}</style><p>White words on white", "--measure"))
+
+    def test_the_last_link_of_each_card(self):
+        cards = """<style>main{display:flex;gap:16px}section{width:200px;border:1px solid #999;padding:16px}p,a{display:block;margin:0 0 8px}</style>
+            <main><section><p>One line</p><a href="#a">More</a></section><section><p>%s</p><a href="#b">More</a></section></main>"""
+        self.assertIn("higher than in the card beside it", self.page(cards % "Words that need more than one line in here", "--measure"))
+        self.assertNotIn("in the card beside it", self.page(cards % "Also one", "--measure"))
+
+    def test_a_style_that_is_missing(self):
+        self.assertIn("The look is not complete, /style.css did not load", self.page('<link rel="stylesheet" href="/style.css"><p>Bare', "--measure"))
+
+    def test_the_tour_in_a_page_that_misbehaves(self):
+        """No button may leave the page, save a file, or end the tour without a word."""
+        said = self.page("""<style>button,div{height:40px;width:90px}.on{width:99px}</style>
+            <div role="button" tabindex="0" id="own" onclick="this.style.width='150px'">Own</div>
+            <button class="tab on" onclick="swap(this)">A</button><button class="tab" onclick="swap(this)">B</button>
+            <button id="save" onclick="window.open('page.html?2') ? this.remove() : this.style.width='140px'">Save</button>
+            <button id="away" onclick="location.href='page.html?1'">Away</button><button id="shy" onfocus="this.remove()">Shy</button>
+            <button id="stuck" onclick="while(true){}">Stuck</button><button id="late">Late</button>
+            <script>function swap(b){for(const x of document.querySelectorAll('.tab'))x.classList.toggle('on',x===b)}</script>""", "--tour")
+        for line in ("#own: width 90 to 150", "#save: width 90 to 140", "leads to another page", "gone: #shy", "button.tab.on: width 99 to 90",
+                     "the page hangs. Not pressed after that: #late"):
+            self.assertIn(line, said)
+        self.assertNotIn("gone: body > button.tab", said)
 
     def test_words_instead_of_a_selector(self):
         said, _ = self.look(PAGES / "tour.html", "--do", "click:text=Save all", "--moved")

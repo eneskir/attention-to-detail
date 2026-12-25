@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 PICTURES = {".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
@@ -99,6 +100,10 @@ def frame(data, kind=1):
     return head + mask + bytes(byte ^ mask[i % 4] for i, byte in enumerate(data))
 
 
+class Silent(OSError):
+    """The page hangs."""
+
+
 class Page:
     def __init__(self, browser, width, height, scale, dark):
         self.profile = tempfile.mkdtemp(prefix="look-profile-")
@@ -115,6 +120,9 @@ class Page:
                 target = next(t for t in json.load(answer) if t["type"] == "page")
             self.socket = Socket(port, "/" + target["webSocketDebuggerUrl"].split("/", 3)[3])
             self.call("Page.enable")
+            self.call("Browser.setDownloadBehavior", behavior="deny")
+            self.call("Page.addScriptToEvaluateOnNewDocument", source="""addEventListener("error", e => {
+                if (e.target?.tagName === "LINK" && /stylesheet/.test(e.target.rel)) (window.lookMissing ||= []).push(e.target.getAttribute("href")); }, true)""")
             self.call("Emulation.setFocusEmulationEnabled", enabled=True)
             self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=scale, mobile=False)
             self.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark" if dark else "light"}])
@@ -125,8 +133,10 @@ class Page:
     def _port(self):
         note = Path(self.profile) / "DevToolsActivePort"
         for _ in range(200):
-            if note.is_file() and note.read_text().strip():
+            try:
                 return int(note.read_text().split()[0])
+            except (OSError, IndexError):  # not there yet, or the browser is still writing it
+                pass
             time.sleep(0.1)
         raise OSError("the browser did not start")
 
@@ -138,7 +148,7 @@ class Page:
             try:
                 answer = json.loads(self.socket.receive())
             except TimeoutError:
-                raise OSError("the page did not answer for 30 seconds") from None
+                raise Silent("the page did not answer for 30 seconds") from None
             self.loaded = self.loaded or answer.get("method") == "Page.loadEventFired"
             if answer.get("method") == "Page.javascriptDialogOpening":  # the page stands still until somebody answers
                 print(f"The page asked: {answer['params'].get('message', '')[:80]} (answered with OK)")
@@ -162,8 +172,8 @@ class Page:
         if problem:
             raise OSError(f"cannot open {address}: {problem}")
         for _ in range(150):
-            self.run("0")
-            if self.loaded:
+            # the event may still be the one of the page before
+            if self.run("document.readyState") == "complete" and self.loaded:
                 break
             time.sleep(0.1)
         self.run("document.fonts.ready.then(() => 0)")
@@ -215,9 +225,12 @@ class Page:
             raise ValueError(f"unknown step {step}: use hover, click, hold, focus, type, press or wait")
         self.wait(350)
 
-    def picture(self, path, area=None, times=1):
+    def shot(self, area=None, times=1):
         more = {"clip": dict(zip(("x", "y", "width", "height"), area), scale=times), "captureBeyondViewport": True} if area else {}
-        path.write_bytes(base64.b64decode(self.call("Page.captureScreenshot", format="png", **more)["data"]))
+        return base64.b64decode(self.call("Page.captureScreenshot", format="png", **more)["data"])
+
+    def picture(self, path, area=None, times=1):
+        path.write_bytes(self.shot(area, times))
         print(path)
 
     def close(self):
@@ -296,16 +309,57 @@ def whole(page, out, name):
         page.picture(out / f"{name}-{part}.png", [0, top, min(wide, LONGEST), min(1400, tall - top)])
 
 
+MOST = 30  # controls in one tour
+
+
+def pixels_of(png):
+    """The colours in a picture the browser made: 8 bits, not interlaced, with or without transparency."""
+    at, data, wide, step = 8, b"", 0, 3
+    while at < len(png):
+        length, kind = int.from_bytes(png[at:at + 4], "big"), png[at + 4:at + 8]
+        body = png[at + 8:at + 8 + length]
+        if kind == b"IHDR":
+            wide, step = int.from_bytes(body[:4], "big"), {2: 3, 6: 4}[body[9]]
+        elif kind == b"IDAT":
+            data += body
+        at += length + 12
+    data, line = zlib.decompress(data), wide * step
+    above, found = bytearray(line), []
+    for start in range(0, len(data), line + 1):
+        how, row = data[start], bytearray(data[start + 1:start + 1 + line])
+        for i in range(line):
+            left, up, corner = row[i - step] if i >= step else 0, above[i], above[i - step] if i >= step else 0
+            if how == 4:
+                guess = left + up - corner
+                near = min((left, up, corner), key=lambda value: abs(guess - value))
+            else:
+                near = (0, left, up, (left + up) // 2)[how]
+            row[i] = (row[i] + near) & 255
+        found += [tuple(row[i:i + 3]) for i in range(0, line, step)]
+        above = row
+    return found
+
+
+def stands_out(png):
+    """How much of a small picture can be told from what lies around it: the share with a contrast of 3 or more to its corner."""
+    def bright(colour):
+        parts = [v / 3294.6 if v <= 10 else ((v / 255 + 0.055) / 1.055) ** 2.4 for v in colour]
+        return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2]
+    dots = [bright(colour) for colour in pixels_of(png)]
+    return sum((max(dot, dots[0]) + 0.05) / (min(dot, dots[0]) + 0.05) >= 3 for dot in dots) / len(dots)
+
+
 def moved(before, after):
     lines = []
     for name, old in before.items():
         new = after.get(name)
         if new is None:
-            lines.append(f"  gone: {name}")
-        elif any(abs(a - b) >= 0.5 for a, b in zip(old, new)):
+            if old[4]:
+                lines.append(f"  gone: {name}")
+        elif (old[4] or new[4]) and any(abs(a - b) >= 0.5 for a, b in zip(old[:4], new)):
             parts = [f"{label} {a:g} to {b:g}" for label, a, b in zip(("left", "top", "width", "height"), old, new) if abs(a - b) >= 0.5]
             lines.append(f"  {name}: {', '.join(parts)}")
-    lines += [f"  new: {name}" for name in after if name not in before]
+    lines += [f"  new: {name}" for name, new in after.items() if new[4] and name not in before]
     return lines
 
 
@@ -334,8 +388,10 @@ def tour(page, given, out, measure, address):
     size(given.width)
 
     names = ask("controls()")
+    more = f" The first {MOST} were tried." if len(names) > MOST else ""
+    kinds, names = len(names), names[:MOST]
     blind = [name for i, name in enumerate(names) if not ask(f"focus({i})")]
-    print(f"Reached with the keyboard: {len(names)} kinds of controls, no sign of focus on {len(blind)}", *(f"  {name}" for name in blind), sep="\n")
+    print(f"Reached with the keyboard: {kinds} kinds of controls, no sign of focus on {len(blind)}.{more}", *(f"  {name}" for name in blind), sep="\n")
     same = []
     for i, name in enumerate(names):
         page.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
@@ -355,38 +411,54 @@ def tour(page, given, out, measure, address):
             same.append(f"  pointing at {name}: its ground sticks out at the rounded corners")
     print("Reached with the pointer:", *(same or ["  nothing jumps"]), sep="\n")
 
-    names = [name for name in ask("controls()") if re.search(r"(^|> )(button|summary|#)", name)][:20]
+    fresh()
+    names = ask("press()")
+    visible = {picture: stands_out(page.shot(area)) for picture, area in ask("own()")}
     if not address.startswith("file:"):
         print("Buttons were not pressed, because pressing may change real data. Press the harmless ones yourself with --do click:... --moved")
         return
     page.call("Network.enable")
     page.call("Network.emulateNetworkConditions", offline=True, latency=0, downloadThroughput=0, uploadThroughput=0)
-    print("Pressed, one at a time:")
+    page.call("Page.addScriptToEvaluateOnNewDocument", source="window.open = () => null")  # a second window would not be cut off
+    print("Pressed, one at a time:" if len(names) <= MOST else f"Pressed, one at a time, the first {MOST} of {len(names)}:")
     quiet = []
+    names = names[:MOST]
     for number, name in enumerate(names, 1):
         fresh()
         i = ask("controls()").index(name) if name in ask("controls()") else None
         if i is None:
+            print(f"  {name}: was not there when its turn came")
             continue
         x, y = ask(f"spot({i})")
         page.wait(150)
         before, dark = ask("places()"), ask("theme()")
         for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
-            page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
+            try:
+                page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
+            except Silent:
+                rest = names[number:]
+                if quiet:
+                    print(f"  nothing moved: {', '.join(quiet)}")
+                print(f"  {name}: the page hangs" + (f". Not pressed after that: {', '.join(rest)}" if rest else ""))
+                return
         page.wait(400)
-        if not page.run("!!window.look"):
-            print(f"  {name}: leads to another page")
+        try:
+            lines, turned = moved(before, ask("places()")), ask("theme()") != dark
+        except ValueError:  # what measures is gone with the page
+            print(f"  {name}: leads to another page, or loads this one again")
             continue
-        lines, turned = moved(before, ask("places()")), ask("theme()") != dark
         if not lines and not turned:
             quiet.append(name)
             continue
         print(f"  {name}: {len(lines)} moved or changed size", *(f"  {line}" for line in lines[:6]), sep="\n")
         if turned:
             print("    the page turned dark or light", *(f"    {line}" for line in ask("narrow()")), sep="\n")
-            own = ask("own()")
-            if own:
-                print(f"    pictures that keep their own colours, enlarge them: {', '.join(own[:12])}")
+            page.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
+            page.wait(300)
+            for picture, area in ask("own()"):
+                now = stands_out(page.shot(area))
+                if now < visible.get(picture, 0) / 2:
+                    print(f"    {picture}: hardly visible now, {now:.0%} of it stands out, {visible[picture]:.0%} before")
         page.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
         page.picture(out / f"pressed-{number}.png")
     if quiet:

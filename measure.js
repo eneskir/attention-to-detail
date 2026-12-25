@@ -186,6 +186,16 @@ var look = (() => {
     return Math.abs(inner - fit) > 1 ? [`${name(e)}: ${inner} inside ${round0} with ${round(gap)} between them, ${fit} would run parallel`] : [];
   });
 
+  // The last link or button of cards that stand side by side and are equally high.
+  const feet = parents => parents.flatMap(p => {
+    const cards = [...p.children].filter(seen), box = e => e.getBoundingClientRect(); if (cards.length < 2) return [];
+    if (cards.some(c => Math.abs(box(c).top - box(cards[0]).top) > 1 || Math.abs(box(c).height - box(cards[0]).height) > 1 || c.tagName !== cards[0].tagName)) return [];
+    const last = cards.map(c => [...c.children].filter(seen).pop());
+    if (last.some(e => !e || !e.matches("a, button") || e.tagName !== last[0].tagName || e.className !== last[0].className)) return [];
+    const ends = last.map(e => box(e).bottom), by = round(Math.max(...ends) - Math.min(...ends));
+    return by < 1 ? [] : [`${name(last[ends.indexOf(Math.min(...ends))])} ends ${by} higher than in the card beside it`];
+  });
+
   // Small pictures beside words in one button, link or label.
   const level = things => things.flatMap(e => {
     const icon = [...e.children].find(k => /^(svg|IMG)$/i.test(k.tagName) && seen(k)); if (!icon) return [];
@@ -206,13 +216,17 @@ var look = (() => {
   const colour = text => (text.match(/[\d.]+/g) || []).map(Number);
   // Words that hardly stand out from what is behind them.
   const over = (top, under) => { const [r, g, b, a = 1] = colour(top); return [r, g, b].map((v, i) => v * a + under[i] * (1 - a)); };
+  const canvas = () => {         // what the browser paints itself: white, or nearly black with color-scheme: dark
+    const e = document.createElement("i"); e.style.cssText = "display:none;background-color:Canvas"; document.documentElement.append(e);
+    const found = colour(getComputedStyle(e).backgroundColor); e.remove(); return found.length > 2 ? found.slice(0, 3) : [255, 255, 255];
+  };
   const ground = e => {
     const layers = [];
     for (let x = e; x; x = x.parentElement || x.getRootNode().host) {
       const s = getComputedStyle(x); if (s.backgroundImage !== "none" || s.backdropFilter !== "none") return null;
       if (!clear(s.backgroundColor)) { layers.push(s.backgroundColor); if (!(colour(s.backgroundColor)[3] < 1)) break; }
     }
-    return layers.reverse().reduce((under, layer) => over(layer, under), [255, 255, 255]);
+    return layers.reverse().reduce((under, layer) => over(layer, under), canvas());
   };
   const bright = rgb => { const [r, g, b] = rgb.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const faint = things => things.flatMap(e => {
@@ -303,22 +317,29 @@ var look = (() => {
     const { gaps, sizes, lines } = rows(parents), { near, used } = values(things);
     const out = [
       ...section("Edges that almost line up", edges(parents)),
-      ...section("Uneven gaps", gaps), ...section("Different from its twins", twins(parents)), ...section("Out of line in a row", lines), ...section("Almost the same size", sizes),
+      ...section("Uneven gaps", gaps), ...section("Different from its twins", twins(parents)), ...section("Out of line in a row", [...lines, ...feet(parents)]), ...section("Almost the same size", sizes),
       ...section("Different from its kind", kinds(things)), ...section("Not in the middle", [...centred(things), ...level(things)]), ...section("Not round", ovals(things)), ...section("Hard to read, if no picture lies behind", faint(things)), ...section("Corners inside corners", corners(things)),
       ...section("Almost the same value", near), ...section("Cut off", cut(things)), ...section("Pictures", images(things)),
       ...section("Between two pixels, may look blurred", blurred(things)), ...section("Words", words())];
     const frames = things.filter(e => e.tagName === "IFRAME").length;
+    const plain = window.lookMissing || [];      // look.py notes them while the page loads
+    if (plain.length) out.unshift(`The look is not complete, ${plain.join(", ")} did not load. Everything below may be wrong. Serve the folder on this computer and give that address.`);
     if (frames) out.push(`Not measured: what is inside ${frames} frame${frames > 1 ? "s" : ""}. Open its address on its own.`);
     return [`${things.length} things at ${innerWidth} x ${innerHeight}, screen scale ${devicePixelRatio}. In use: ${used.join("; ")}.`,
       ...(out.length ? out : ["Nothing almost matches."])].join("\n");
   };
 
+  // Everything keeps the name it had when it was first seen, also when its class changes. The last number says whether it can be seen by itself.
   const places = () => {
-    const out = {};
-    for (const e of all().filter(x => drawn(x) || hasText(x))) {
-      const r = e.getBoundingClientRect(); let key = name(e).replace(/ ".*"$/, ""), n = 2;
-      while (key in out) key = key.replace(/ \(\d+\)$/, "") + ` (${n++})`;
-      out[key] = [r.left + scrollX, r.top + scrollY, r.width, r.height].map(round);
+    const { names, owners } = window.lookNames ||= { names: new WeakMap(), owners: new Map() }, out = {};
+    for (const e of all()) {
+      if (!names.has(e)) {
+        const first = name(e).replace(/ ".*"$/, ""); let key = first, n = 2;
+        while (owners.get(key)?.deref()?.isConnected) key = `${first} (${n++})`;
+        names.set(e, key); owners.set(key, new WeakRef(e));
+      }
+      const r = e.getBoundingClientRect();
+      out[names.get(e)] = [...[r.left + scrollX, r.top + scrollY, r.width, r.height].map(round), drawn(e) || hasText(e) ? 1 : 0];
     }
     return out;
   };
@@ -332,9 +353,10 @@ var look = (() => {
     const kinds = new Map();
     for (const e of all()) if (e.matches("a[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex='0'], [role=button]") && !e.disabled) {
       const key = e.tagName + e.className + (e.id || (e.className ? "" : name(e))); if (!kinds.has(key)) kinds.set(key, e); }
-    found = [...kinds.values()].slice(0, 30);
+    found = [...kinds.values()];
     return found.map(name);
   };
+  const press = () => controls().filter((_, i) => !found[i].matches("a[href]:not([href^='#'], [role=button]), select, textarea, input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])"));
   const focus = async i => { const e = found[i], before = (document.activeElement?.blur?.(), looks(e)); e.focus({ focusVisible: true, preventScroll: true });
     if (document.activeElement !== e && !e.getRootNode().activeElement) return true;
     await new Promise(done => setTimeout(done, 250)); const after = looks(e); e.blur(); await new Promise(done => setTimeout(done, 60)); return after !== before; };
@@ -347,7 +369,8 @@ var look = (() => {
   const pokes = i => { const e = found[i], box = e.parentElement, r = e.getBoundingClientRect(), o = box.getBoundingClientRect(), s = getComputedStyle(e), corner = parseFloat(getComputedStyle(box).borderBottomLeftRadius);
     return !clear(s.backgroundColor) && s.backgroundColor !== getComputedStyle(box).backgroundColor && r.left - o.left < 3 && o.bottom - r.bottom < 3 && parseFloat(s.borderBottomLeftRadius) < corner - 4; };
   const theme = () => { const under = ground(document.body); return under ? bright(under) < 0.2 : null; };
-  const own = () => all().filter(e => e.tagName === "IMG" && e.getBoundingClientRect().height <= 120).map(name);
+  const own = () => all().filter(e => e.tagName === "IMG" && e.getBoundingClientRect().height <= 120 && e.getBoundingClientRect().width <= 400).slice(0, 12).map(e => {
+    const r = e.getBoundingClientRect(); return [name(e), [r.left + scrollX - 2, r.top + scrollY - 2, r.width + 4, r.height + 4]]; });   // with a little of what lies around it
 
-  return { report, places, narrow, controls, focus, spot, rounded, pokes, theme, own };
+  return { report, places, narrow, controls, press, focus, spot, rounded, pokes, theme, own };
 })();
