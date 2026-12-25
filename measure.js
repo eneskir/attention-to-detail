@@ -71,13 +71,15 @@ var look = (() => {
       const kids = [...parent.children].filter(e => seen(e) && !/^(absolute|fixed)$/.test(getComputedStyle(e).position))
         .map(e => ({ e, r: e.getBoundingClientRect() }));
       if (kids.length < 2 || kids.every(k => getComputedStyle(k.e).display === "inline")) continue;   // words in a sentence
-      const across = kids.every((k, i) => !i || k.r.left >= kids[i - 1].r.right - 1);
-      const down = kids.every((k, i) => !i || k.r.top >= kids[i - 1].r.bottom - 1);
+      const byLeft = [...kids].sort((a, b) => a.r.left - b.r.left), byTop = [...kids].sort((a, b) => a.r.top - b.r.top);   // the order on the screen: right to left, row-reverse
+      const across = byLeft.every((k, i) => !i || k.r.left >= byLeft[i - 1].r.right - 1);
+      const down = byTop.every((k, i) => !i || k.r.top >= byTop[i - 1].r.bottom - 1);
       if (kids.length > 2 && across !== down) {
-        const list = kids.slice(1).map((k, i) => round(across ? k.r.left - kids[i].r.right : k.r.top - kids[i].r.bottom));
+        const line = across ? byLeft : byTop;
+        const list = line.slice(1).map((k, i) => round(across ? k.r.left - line[i].r.right : k.r.top - line[i].r.bottom));
         const usual = [...list].sort((a, b) => list.filter(x => x === b).length - list.filter(x => x === a).length)[0];
         list.forEach((gap, i) => { if (usual > 0.5 && Math.abs(gap - usual) >= 0.5 && Math.abs(gap - usual) <= 8 && list.filter(x => Math.abs(x - usual) < 0.5).length > list.length / 2)
-          gaps.push(`${gap} between ${name(kids[i].e)} and ${name(kids[i + 1].e)}, but ${usual} elsewhere in ${name(parent)}`); });
+          gaps.push(`${gap} between ${name(line[i].e)} and ${name(line[i + 1].e)}, but ${usual} elsewhere in ${name(parent)}`); });
       }
       if (across && !down) {
         const middle = kids.map(k => round((k.r.top + k.r.bottom) / 2));
@@ -227,20 +229,26 @@ var look = (() => {
     const e = document.createElement("i"); e.style.cssText = "display:none;background-color:Canvas"; document.documentElement.append(e);
     const found = colour(getComputedStyle(e).backgroundColor); e.remove(); return found.length > 2 ? found.slice(0, 3) : [255, 255, 255];
   };
-  const ground = e => {
-    const layers = [];
-    for (let x = e; x; x = x.parentElement || x.getRootNode().host) {
+  const shades = (e, text) => {  // the ground behind an element and a text on it, as they reach the screen: opacity fades a box with all it holds
+    const boxes = [], above = x => x.parentElement || x.getRootNode().host;
+    const solid = x => { for (; x; x = above(x)) if (+getComputedStyle(x).opacity < 1) return false; return true; };
+    for (let x = e; x; x = above(x)) {
       const s = getComputedStyle(x); if (s.backgroundImage !== "none" || s.backdropFilter !== "none") return null;
-      if (!clear(s.backgroundColor)) { layers.push(s.backgroundColor); if (!(colour(s.backgroundColor)[3] < 1)) break; }
+      boxes.push(s); if (!clear(s.backgroundColor) && !(colour(s.backgroundColor)[3] < 1) && solid(x)) break;
     }
-    return layers.reverse().reduce((under, layer) => over(layer, under), canvas());
+    const paint = under => {
+      const s = boxes.pop(), here = clear(s.backgroundColor) ? under : over(s.backgroundColor, under);
+      const both = boxes.length ? paint(here) : [here, over(text, here)];
+      return both.map(c => c.map((v, i) => v * s.opacity + under[i] * (1 - s.opacity)));
+    };
+    return paint(canvas());
   };
+  const ground = e => shades(e, "rgb(0, 0, 0)")?.[0];
   const bright = rgb => { const [r, g, b] = rgb.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const faint = things => things.flatMap(e => {
     const field = /^(INPUT|TEXTAREA)$/.test(e.tagName); if (!hasText(e) && !field) return [];
-    if (e.disabled || e.closest("[aria-disabled=true]")) return [];
-    const under = ground(e); if (!under) return [];
-    const test = (text, what) => { const [a, b] = [bright(over(text, under)), bright(under)], by = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    if (e.closest(":disabled, [aria-disabled=true]") || !ground(e)) return [];
+    const test = (text, what) => { const [a, b] = shades(e, text).map(bright), by = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       return by < 3 ? [`${name(e)}${what}: contrast ${round(by)}, below 3`] : []; };
     return [...test(getComputedStyle(e).color, field ? ", what is typed" : ""), ...(field && e.placeholder ? test(getComputedStyle(e, "::placeholder").color, ", the hint") : [])];
   });
@@ -284,7 +292,8 @@ var look = (() => {
     if (wide.scrollWidth > innerWidth) out.push(`the page is ${wide.scrollWidth - innerWidth} wider than the window`);
     for (const e of things) {
       const s = getComputedStyle(e), decided = s.textOverflow === "ellipsis" || (s.webkitLineClamp && s.webkitLineClamp !== "none");
-      if (!hasText(e) || decided || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
+      const holds = hasText(e) || [...e.children].some(c => hasText(c) && getComputedStyle(c).display === "inline");
+      if (!holds || decided || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
       if (/hidden|clip/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1) out.push(`${name(e)}: ${e.scrollWidth - e.clientWidth} cut off at the side`);
       if (/hidden|clip/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 3) out.push(`${name(e)}: ${e.scrollHeight - e.clientHeight} cut off below`);
     }
@@ -369,14 +378,14 @@ var look = (() => {
   const looks = e => [[e, null], [e, "::before"], [e, "::after"], [e.parentElement, null], [e.parentElement?.parentElement, null]].map(([x, part]) => {
     if (!x) return ""; const s = getComputedStyle(x, part); return LOOKS.map(k => k.startsWith("outline") && (s.outlineStyle === "none" || !parseFloat(s.outlineWidth)) ? "" : s[k]).join(); }).join("|");
   let found = [];
-  const controls = () => {      // one of each kind: twins in a list behave alike
+  const controls = apart => {   // one of each kind: twins in a list look alike, but two buttons with other words do other things
     const kinds = new Map();
     for (const e of all()) if (e.matches("a[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex='0'], [role=button]") && !e.disabled) {
-      const key = e.tagName + e.className + (e.id || (e.className ? "" : name(e))); if (!kinds.has(key)) kinds.set(key, e); }
+      const key = e.tagName + e.className + (e.id || (e.className && !apart ? "" : name(e))); if (!kinds.has(key)) kinds.set(key, e); }
     found = [...kinds.values()];
     return found.map(name);
   };
-  const press = () => controls().filter((_, i) => !found[i].matches("a[href]:not([href^='#'], [role=button]), select, textarea, input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])"));
+  const press = () => controls(true).filter((_, i) => !found[i].matches("a[href]:not([href^='#'], [role=button]), select, textarea, input:not([type=button], [type=submit], [type=reset], [type=checkbox], [type=radio], [type=image])"));
   const focus = async i => { const e = found[i], before = (document.activeElement?.blur?.(), looks(e)); e.focus({ focusVisible: true, preventScroll: true });
     if (document.activeElement !== e && !e.getRootNode().activeElement) return true;
     await new Promise(done => setTimeout(done, 250)); const after = looks(e); e.blur(); await new Promise(done => setTimeout(done, 60)); return after !== before; };

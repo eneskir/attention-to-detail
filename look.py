@@ -322,13 +322,14 @@ def area_of(page, text):
     return [max(0, x + right - 8), max(0, y + down - 8), w + 16, h + 16]
 
 
-def whole(page, out, name):
-    """The full page in parts that an AI tool can look at."""
+def whole(page, out, name, most=1):
+    """The full page in parts that an AI tool can look at, at most this many beside each other."""
     # A short page ends with its body. A longer one may hold more than its body, which is often only as high as the window.
     wide, tall = page.run("""(e => [Math.ceil(e.scrollWidth), Math.ceil(Math.max(document.body.getBoundingClientRect().bottom + scrollY + 16,
         e.scrollHeight > innerHeight ? e.scrollHeight : 0))])(document.documentElement)""")
-    for part, top in enumerate(range(0, tall, 1400), 1):
-        page.picture(out / f"{name}-{part}.png", [0, top, min(wide, LONGEST), min(1400, tall - top)])
+    wide = min(wide, LONGEST * most)
+    for part, (top, left) in enumerate(((top, left) for top in range(0, tall, 1400) for left in range(0, wide, LONGEST)), 1):
+        page.picture(out / f"{name}-{part}.png", [left, top, min(LONGEST, wide - left), min(1400, tall - top)])
 
 
 MOST = 30  # controls in one tour
@@ -397,6 +398,9 @@ def tour(page, given, out, measure, address):
         page.wait(350)
 
     def fresh():
+        if given.do and not address.startswith("file:"):  # the steps ran once, and a second time could send or order again
+            page.run(f"{measure}; 0")
+            return
         page.open(address)
         page.run(SCROLL_THROUGH)  # what appears only when scrolled to has appeared
         page.run(f"{measure}; 0")
@@ -450,7 +454,8 @@ def tour(page, given, out, measure, address):
     names = names[:MOST]
     for number, name in enumerate(names, 1):
         fresh()
-        i = ask("controls()").index(name) if name in ask("controls()") else None
+        there = ask("controls(true)")
+        i = there.index(name) if name in there else None
         if i is None:
             print(f"  {name}: was not there when its turn came")
             continue
@@ -528,7 +533,12 @@ def main(argv=None):
         print("No Chrome, Edge, Brave or Chromium found. Put the path of one into LOOK_BROWSER.", file=sys.stderr)
         return 2
     out = (given.out or Path(tempfile.mkdtemp(prefix="look-"))).resolve()
+    mine = out / ".look"
+    if out.is_dir() and any(out.iterdir()) and not mine.exists():
+        print(f"look: {out} holds other files, and pictures with the same names would replace them. Give a new folder", file=sys.stderr)
+        return 2
     out.mkdir(parents=True, exist_ok=True)
+    mine.touch()
     page = None
     try:
         page = Page(browser, given.width, given.height, given.scale, given.dark)
@@ -536,7 +546,7 @@ def main(argv=None):
             made = out / "sheet.html"
             made.write_text(sheet(files, given.times), encoding="utf-8")
             page.open(made.as_uri())
-            whole(page, out, "sheet")
+            whole(page, out, "sheet", 10)
             broken = page.run("[...new Set([...document.images].filter(i => !i.naturalWidth).map(i => decodeURIComponent(i.src.split('/').pop())))]")
             if broken:
                 print(f"look: not a picture the browser can show: {', '.join(broken)}", file=sys.stderr)
@@ -574,7 +584,7 @@ def main(argv=None):
             made = out / "pixels.html"
             made.write_text(pixels(small, given.times), encoding="utf-8")
             page.open(made.as_uri())
-            whole(page, out, "pixels")
+            whole(page, out, "pixels", 10)
         return 0
     except (OSError, ValueError, StopIteration) as problem:
         print(f"look: {problem or 'the browser gave no page'}", file=sys.stderr)

@@ -138,6 +138,66 @@ class BrowserTest(unittest.TestCase):
             made.write_text(f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Page</title>{body}', encoding="utf-8")
             return self.look(made, *given, code=code)[0]
 
+    def test_what_a_third_reader_found(self):
+        said = self.page("""<style>body{margin:20px}#row{direction:rtl;display:flex}#row b{width:60px;height:30px;background:#123;margin-left:16px}</style>
+            <div id="row"><b></b><b id="off" style="margin-left:18px"></b><b></b><b></b></div>
+            <div id="short" style="width:100px;overflow:hidden;white-space:nowrap"><span>Words that need far more than that</span></div>
+            <p id="gone" style="color:#000;opacity:.2">Almost gone</p><div style="opacity:.3;background:#fff"><p id="under">Faded with its box</p></div>
+            <p id="fine" style="opacity:.9">Still easy to read</p>""", "--measure")
+        for line in ("18 between", "#short", "cut off at the side", "#gone", "contrast 1.6", "#under"):
+            self.assertIn(line, said)
+        self.assertNotIn("#fine", said)
+
+    def test_two_buttons_of_one_kind_are_both_pressed(self):
+        said = self.page("""<style>.b{padding:8px}</style><button class="b" onclick="this.style.width='300px'">Save</button>
+            <p><button class="b" onclick="this.style.width='400px'">Drop</button>""", "--tour")
+        self.assertRegex(said, "width [0-9.]+ to 300")
+        self.assertRegex(said, "width [0-9.]+ to 400")
+
+    def test_a_wide_sheet_is_not_cut_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            icon = Path(folder) / "big.svg"
+            icon.write_text(ICON.replace('width="24" height="24"', 'width="1200" height="100"'), encoding="utf-8")
+            self.assertGreater(len(self.look(icon)[1]), 1)
+
+    def test_other_files_are_not_replaced(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stderr(io.StringIO()) as said:
+            icon, sheet = Path(folder) / "a.svg", Path(folder) / "sheet.html"
+            icon.write_text(ICON, encoding="utf-8")
+            sheet.write_text("mine", encoding="utf-8")
+            self.assertEqual(look.main([str(icon), "--out", folder]), 2)
+            self.assertIn("holds other files", said.getvalue())
+            self.assertEqual(sheet.read_text(encoding="utf-8"), "mine")
+            for _ in range(2):  # its own folder may be used again
+                self.assertEqual(look.main([str(icon), "--out", str(Path(folder) / "new")]), 0)
+
+    def test_the_tour_sends_nothing_twice(self):
+        import http.server
+        import threading
+        sent = []
+
+        class Site(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                sent.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"""<button id="order" onclick="fetch('/order', {method: 'POST'})">Order</button>""")
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            said, _ = self.look(f"http://127.0.0.1:{server.server_address[1]}/", "--do", "click:#order", "--tour")
+            server.shutdown()
+        self.assertIn("Buttons were not pressed", said)
+        self.assertEqual(sent, ["/order"])
+
     def test_a_page_that_is_dark_by_itself(self):
         self.assertNotIn("Hard to read", self.page("<style>:root{color-scheme:dark}</style><p>Light words on what the browser paints", "--measure"))
         self.assertIn("contrast 1,", self.page("<style>p{color:#fff}</style><p>White words on white", "--measure"))
