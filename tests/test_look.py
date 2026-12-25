@@ -141,7 +141,7 @@ class BrowserTest(unittest.TestCase):
     def test_what_a_third_reader_found(self):
         said = self.page("""<style>body{margin:20px}#row{direction:rtl;display:flex}#row b{width:60px;height:30px;background:#123;margin-left:16px}</style>
             <div id="row"><b></b><b id="off" style="margin-left:18px"></b><b></b><b></b></div>
-            <div id="short" style="width:100px;overflow:hidden;white-space:nowrap"><span>Words that need far more than that</span></div>
+            <div id="short" style="width:100px;overflow:hidden;white-space:nowrap"><span><strong>Words that need far more than that</strong></span></div>
             <p id="gone" style="color:#000;opacity:.2">Almost gone</p><div style="opacity:.3;background:#fff"><p id="under">Faded with its box</p></div>
             <p id="fine" style="opacity:.9">Still easy to read</p>""", "--measure")
         for line in ("18 between", "#short", "cut off at the side", "#gone", "contrast 1.6", "#under"):
@@ -150,7 +150,11 @@ class BrowserTest(unittest.TestCase):
 
     def test_two_buttons_of_one_kind_are_both_pressed(self):
         said = self.page("""<style>.b{padding:8px}</style><button class="b" onclick="this.style.width='300px'">Save</button>
-            <p><button class="b" onclick="this.style.width='400px'">Drop</button>""", "--tour")
+            <p><button class="b" onclick="this.style.width='400px'">Drop</button></p>
+            <p><input type="button" class="b" value="Keep" onclick="this.style.width='500px'"></p>
+            <p><input type="button" class="b" value="Copy" onclick="this.style.width='600px'"></p>""", "--tour")
+        self.assertRegex(said, "width [0-9.]+ to 500")
+        self.assertRegex(said, "width [0-9.]+ to 600")
         self.assertRegex(said, "width [0-9.]+ to 300")
         self.assertRegex(said, "width [0-9.]+ to 400")
 
@@ -170,6 +174,10 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual(sheet.read_text(encoding="utf-8"), "mine")
             for _ in range(2):  # its own folder may be used again
                 self.assertEqual(look.main([str(icon), "--out", str(Path(folder) / "new")]), 0)
+            (Path(folder) / "new" / "photo.png").write_bytes(b"mine")
+            (Path(folder) / "new" / "report.md").write_text("mine", encoding="utf-8")
+            self.assertEqual(look.main([str(icon), "--out", str(Path(folder) / "new")]), 2)
+            self.assertIn("photo.png", said.getvalue())
 
     def test_the_tour_sends_nothing_twice(self):
         import http.server

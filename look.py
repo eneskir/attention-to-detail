@@ -327,6 +327,8 @@ def whole(page, out, name, most=1):
     # A short page ends with its body. A longer one may hold more than its body, which is often only as high as the window.
     wide, tall = page.run("""(e => [Math.ceil(e.scrollWidth), Math.ceil(Math.max(document.body.getBoundingClientRect().bottom + scrollY + 16,
         e.scrollHeight > innerHeight ? e.scrollHeight : 0))])(document.documentElement)""")
+    if wide > LONGEST * most > LONGEST:
+        print(f"The sheet is {wide} wide, only the first {LONGEST * most} are shown. Give smaller or fewer pictures")
     wide = min(wide, LONGEST * most)
     for part, (top, left) in enumerate(((top, left) for top in range(0, tall, 1400) for left in range(0, wide, LONGEST)), 1):
         page.picture(out / f"{name}-{part}.png", [left, top, min(LONGEST, wide - left), min(1400, tall - top)])
@@ -534,11 +536,12 @@ def main(argv=None):
         return 2
     out = (given.out or Path(tempfile.mkdtemp(prefix="look-"))).resolve()
     mine = out / ".look"
-    if out.is_dir() and any(out.iterdir()) and not mine.exists():
-        print(f"look: {out} holds other files, and pictures with the same names would replace them. Give a new folder", file=sys.stderr)
+    known = mine.read_text(encoding="utf-8").split("\n") if mine.is_file() else []
+    others = [f.name for f in out.iterdir() if f.name not in known and (f.suffix.lower() == ".png" or f.name in ("sheet.html", "pixels.html"))] if out.is_dir() else []
+    if others:
+        print(f"look: {out} holds other files, and mine could replace them: {', '.join(others[:3])}. Give a new folder", file=sys.stderr)
         return 2
     out.mkdir(parents=True, exist_ok=True)
-    mine.touch()
     page = None
     try:
         page = Page(browser, given.width, given.height, given.scale, given.dark)
@@ -592,6 +595,7 @@ def main(argv=None):
     finally:
         if page:
             page.close()
+        mine.write_text("\n".join(sorted(f.name for f in out.iterdir() if f.suffix.lower() in (".png", ".html") or f == mine)), encoding="utf-8")
 
 
 if __name__ == "__main__":

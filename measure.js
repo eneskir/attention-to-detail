@@ -7,7 +7,7 @@ var look = (() => {
   const round = n => Math.round(n * 100) / 100;
   const name = e => {
     const part = x => x.id ? "#" + x.id : x.tagName.toLowerCase() + [...x.classList].slice(0, 2).map(c => "." + c).join("");
-    const text = (e.innerText || e.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 24);
+    const text = (e.innerText || e.getAttribute("aria-label") || (/^(button|submit|reset)$/.test(e.type) && e.value) || "").trim().replace(/\s+/g, " ").slice(0, 24);
     const twins = e.parentElement ? [...e.parentElement.children].filter(x => part(x) === part(e)) : [e];
     return (e.id || !e.parentElement ? "" : part(e.parentElement) + " > ") + part(e)
       + (twins.length > 1 ? `[${twins.indexOf(e) + 1}]` : "") + (text ? ` "${text}"` : "");
@@ -287,13 +287,13 @@ var look = (() => {
     return { near, used };
   };
 
+  const inLine = e => hasText(e) || [...e.children].some(c => getComputedStyle(c).display === "inline" && inLine(c));
   const cut = things => {
     const out = [], wide = document.documentElement;
     if (wide.scrollWidth > innerWidth) out.push(`the page is ${wide.scrollWidth - innerWidth} wider than the window`);
     for (const e of things) {
       const s = getComputedStyle(e), decided = s.textOverflow === "ellipsis" || (s.webkitLineClamp && s.webkitLineClamp !== "none");
-      const holds = hasText(e) || [...e.children].some(c => hasText(c) && getComputedStyle(c).display === "inline");
-      if (!holds || decided || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
+      if (!inLine(e) || decided || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
       if (/hidden|clip/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1) out.push(`${name(e)}: ${e.scrollWidth - e.clientWidth} cut off at the side`);
       if (/hidden|clip/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 3) out.push(`${name(e)}: ${e.scrollHeight - e.clientHeight} cut off below`);
     }
