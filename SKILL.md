@@ -20,9 +20,15 @@ Then list what you are going to look at: every screen or piece, in every state i
 
 The eye misses 2 pixels, a number does not. Beside this file is `look.py`. It uses the browser that is already on the computer, hidden:
 
+**For a page, always start with this one.** It takes about half a minute and does what is easily forgotten: narrow windows, the keyboard, the pointer, every button pressed once, dark and light.
+
+`python <this folder>/look.py <page or address> --measure --tour`
+
+Then look at the pictures it saved, and go on with:
+
 | To | Run |
 |---|---|
-| list what almost matches | `python <this folder>/look.py <page or address> --measure` |
+| list what almost matches in one state | `python <this folder>/look.py <page or address> --measure` |
 | enlarge a part, with the pixel grid | `... --zoom ".toolbar" --times 8 --grid` |
 | see the real pixels, blur included | `... --zoom ".toolbar" --pixels --scale 1.25` |
 | see what moves when something is pressed or busy | `... --do "click:#save" --moved` |
@@ -31,7 +37,7 @@ The eye misses 2 pixels, a number does not. Beside this file is `look.py`. It us
 
 More with `--help`. A page that needs a sign-in: use the browser tool you have, run `measure.js` in the page, then `look.report()`. For a design file, read positions and sizes from its own tool. For a slide deck or a PDF, turn the pages into pictures first and measure on those.
 
-The list shows places to look at, not mistakes. Look at each one before you call it a slip.
+The list shows places to look at, not mistakes. Look at each one before you call it a slip. Every line ends up in your report: fixed, left as it is with the reason, or for the user. Buttons in a page that is not a file are not pressed by the tour: press the harmless ones yourself with `--do`.
 
 ## 3. Then look, enlarged
 
@@ -45,7 +51,7 @@ Look at every piece twice: enlarged 8 to 20 times, and at its real size. Never j
 
 - Fix the cause and not the one place: the shared style, the token, the component.
 - Move the odd one to the rule, not the rule to the odd one.
-- **Look again after every fix, just as closely.** A fix often leaves a new small step beside it. Go on until a full look finds nothing new, three rounds at most, then say what is left.
+- **Look again after every fix, just as closely.** A fix often leaves a new small step beside it. Go on until a full look, with `--measure --tour` for a page, finds nothing new, three rounds at most, then say what is left.
 - Look at the neighbours and the other states of what you changed. Run the project's tests if it has any.
 - **Repair, never add.** A state that is there and looks wrong is yours. What was never there is not: a hover effect, a button that switches itself off, a new label, other logic. Put it under "For you".
 - Something breaks at a size people use (cut off, on top of something else, wider than the screen)? Make the smallest repair that keeps the arrangement: let it wrap, shrink or scroll in its own box. If only another arrangement helps, put it under "For you".

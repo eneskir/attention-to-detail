@@ -115,6 +115,7 @@ class Page:
                 target = next(t for t in json.load(answer) if t["type"] == "page")
             self.socket = Socket(port, "/" + target["webSocketDebuggerUrl"].split("/", 3)[3])
             self.call("Page.enable")
+            self.call("Emulation.setFocusEmulationEnabled", enabled=True)
             self.call("Emulation.setDeviceMetricsOverride", width=width, height=height, deviceScaleFactor=scale, mobile=False)
             self.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-color-scheme", "value": "dark" if dark else "light"}])
         except BaseException:
@@ -172,8 +173,12 @@ class Page:
         time.sleep(milliseconds / 1000)
 
     def box(self, selector, scroll=False):
-        """The box of the first match, in page coordinates."""
-        found = self.run(f"""(() => {{ const e = document.querySelector({json.dumps(selector)}); if (!e) return null;
+        """The box of the first match, in page coordinates. text=Save finds what says Save."""
+        find = f"document.querySelector({json.dumps(selector)})"
+        if selector.startswith("text="):
+            find = f"""(w => [...document.querySelectorAll("button, a, label, summary, [role], input, h1, h2, h3, p, span, td, li, div")].filter(e => e.getClientRects().length
+                && (e.innerText || e.value || "").trim().toLowerCase() === w).pop())({json.dumps(selector[5:].strip().lower())})"""
+        found = self.run(f"""(() => {{ const e = {find}; if (!e) return null;
             if ({json.dumps(scroll)}) e.scrollIntoView({{block: "nearest", inline: "nearest"}});
             const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, scrollX, scrollY]; }})()""")
         if not found:
@@ -304,6 +309,90 @@ def moved(before, after):
     return lines
 
 
+def tour(page, given, out, measure, address):
+    """What is easily forgotten: other widths, the keyboard, the pointer, and every button once."""
+    def ask(script):
+        return page.run(f"look.{script}")
+
+    def size(width):
+        page.call("Emulation.setDeviceMetricsOverride", width=width, height=given.height, deviceScaleFactor=given.scale, mobile=False)
+        page.wait(350)
+
+    def fresh():
+        page.open(address)
+        page.run(f"{measure}; 0")
+        for step in given.do:
+            page.do(step)
+
+    fresh()
+    for width in (768, 375):
+        if width >= given.width:
+            continue
+        size(width)
+        print(f"At {width} wide:", *(ask("narrow()") or ["  nothing cut off"]), sep="\n")
+        whole(page, out, f"at-{width}")
+    size(given.width)
+
+    names = ask("controls()")
+    blind = [name for i, name in enumerate(names) if not ask(f"focus({i})")]
+    print(f"Reached with the keyboard: {len(names)} kinds of controls, no sign of focus on {len(blind)}", *(f"  {name}" for name in blind), sep="\n")
+    same = []
+    for i, name in enumerate(names):
+        page.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
+        spot = dict(zip("xy", ask(f"spot({i})")))
+        page.wait(200)
+        before = ask("places()")
+        page.call("Input.dispatchMouseEvent", type="mouseMoved", **spot)
+        page.wait(250)
+        lines = moved(before, ask("places()"))
+        if lines:
+            same += [f"  pointing at {name}:", *(f"  {line}" for line in lines[:4])]
+    names = ask("rounded()")
+    for i, name in enumerate(names):
+        page.call("Input.dispatchMouseEvent", type="mouseMoved", **dict(zip("xy", ask(f"spot({i})"))))
+        page.wait(250)
+        if ask(f"pokes({i})"):
+            same.append(f"  pointing at {name}: its ground sticks out at the rounded corners")
+    print("Reached with the pointer:", *(same or ["  nothing jumps"]), sep="\n")
+
+    names = [name for name in ask("controls()") if re.search(r"(^|> )(button|summary|#)", name)][:20]
+    if not address.startswith("file:"):
+        print("Buttons were not pressed, because pressing may change real data. Press the harmless ones yourself with --do click:... --moved")
+        return
+    page.call("Network.enable")
+    page.call("Network.emulateNetworkConditions", offline=True, latency=0, downloadThroughput=0, uploadThroughput=0)
+    print("Pressed, one at a time:")
+    quiet = []
+    for number, name in enumerate(names, 1):
+        fresh()
+        i = ask("controls()").index(name) if name in ask("controls()") else None
+        if i is None:
+            continue
+        x, y = ask(f"spot({i})")
+        page.wait(150)
+        before, dark = ask("places()"), ask("theme()")
+        for kind in ("mouseMoved", "mousePressed", "mouseReleased"):
+            page.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, **({} if kind == "mouseMoved" else {"button": "left", "clickCount": 1}))
+        page.wait(400)
+        if not page.run("!!window.look"):
+            print(f"  {name}: leads to another page")
+            continue
+        lines, turned = moved(before, ask("places()")), ask("theme()") != dark
+        if not lines and not turned:
+            quiet.append(name)
+            continue
+        print(f"  {name}: {len(lines)} moved or changed size", *(f"  {line}" for line in lines[:6]), sep="\n")
+        if turned:
+            print("    the page turned dark or light", *(f"    {line}" for line in ask("narrow()")), sep="\n")
+            own = ask("own()")
+            if own:
+                print(f"    pictures that keep their own colours, enlarge them: {', '.join(own[:12])}")
+        page.call("Input.dispatchMouseEvent", type="mouseMoved", x=0, y=0)
+        page.picture(out / f"pressed-{number}.png")
+    if quiet:
+        print(f"  nothing moved: {', '.join(quiet)}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("what", nargs="+", help="an address, an HTML file, or pictures (SVG, PNG and others)")
@@ -318,6 +407,8 @@ def main(argv=None):
     parser.add_argument("--grid", action="store_true", help="draw the pixel grid over enlarged parts")
     parser.add_argument("--pixels", action="store_true", help="also show the enlarged parts as the screen draws them, pixel by pixel")
     parser.add_argument("--measure", action="store_true", help="list edges, gaps, sizes and colours that almost match")
+    parser.add_argument("--tour", action="store_true",
+                        help="also look at the page at 768 and 375 wide, reach every control with keyboard and pointer, and press every button once (only in a page from a file)")
     parser.add_argument("--moved", action="store_true", help="list what moved or changed size during the --do steps")
     parser.add_argument("--out", type=Path, help="folder for the pictures")
     given = parser.parse_args(argv)
@@ -380,6 +471,8 @@ def main(argv=None):
             print(f"Moved or changed size: {len(lines)}", *lines[:40], sep="\n")
         if given.measure:
             print(page.run(f"{measure}; look.report()"))
+        if given.tour:
+            tour(page, given, out, measure, files[0].as_uri() if files[0] else names[0])
         if small:
             made = out / "pixels.html"
             made.write_text(pixels(small, given.times), encoding="utf-8")

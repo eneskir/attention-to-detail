@@ -109,6 +109,8 @@ var look = (() => {
       const off = group.map(v => Math.abs(v - usual) >= 0.5 && Math.abs(v - usual) <= 8 ? round(v - usual) : 0);
       off.forEach((by, i) => by && say(i, by, round(usual))); return off;
     };
+    let odd = new Map();
+    const say = (item, line) => odd.set(item, [...(odd.get(item) || []), line]);
     const walk = (items, nodes, shift, taller) => {
       const kids = nodes.map(n => [...n.children].filter(seen)), count = Math.min(...kids.map(k => k.length));
       if (kids.some(k => k.length !== count)) return;
@@ -118,9 +120,9 @@ var look = (() => {
         const same = kids.map(k => k[i]); if (same.some(e => e.tagName !== same[0].tagName)) return;
         const boxes = same.map(e => e.getBoundingClientRect()), home = items.map(e => e.getBoundingClientRect());
         const top = compare(boxes.map((b, k) => b.top - home[k].top), () => 0);
-        if (top) { top.forEach((by, k) => { if (by && Math.abs(by - known[k]) >= 0.5) out.push(`${name(same[k])} starts ${Math.abs(by)} ${by > 0 ? "lower" : "higher"} than in the others`); }); known = top; }
+        if (top) { top.forEach((by, k) => { if (by && Math.abs(by - known[k]) >= 0.5) say(items[k], `${name(same[k])} starts ${Math.abs(by)} ${by > 0 ? "lower" : "higher"} than in the others`); }); known = top; }
         const high = compare(boxes.map(b => b.height), () => 0);
-        if (high) high.forEach((by, k) => { if (by && Math.abs(by - taller[k]) >= 0.75) out.push(`${name(same[k])} is ${round(boxes[k].height)} high, ${round(boxes[k].height - by)} in the others`); });
+        if (high) high.forEach((by, k) => { if (by && Math.abs(by - taller[k]) >= 0.75) say(items[k], `${name(same[k])} is ${round(boxes[k].height)} high, ${round(boxes[k].height - by)} in the others`); });
         walk(items, same, known, high || taller);
       }
     };
@@ -132,7 +134,9 @@ var look = (() => {
         const text = items.map(firstText);
         if (text.every(Boolean) && items.every(e => e.children.length)) compare(text.map((b, i) => b.left - items[i].getBoundingClientRect().left),
           (i, by, usual) => out.push(`the text in ${name(items[i])} starts ${round(usual + by)} from its left, ${usual} in the others`));
+        odd = new Map();
         walk(items, items, items.map(() => 0), items.map(() => 0));
+        for (const lines of odd.values()) if (lines.length < 4) out.push(...lines);   // more than that is another kind, such as the title row of a table
       }
     }
     return out;
@@ -182,7 +186,44 @@ var look = (() => {
     return Math.abs(inner - fit) > 1 ? [`${name(e)}: ${inner} inside ${round0} with ${round(gap)} between them, ${fit} would run parallel`] : [];
   });
 
+  // Small pictures beside words in one button, link or label.
+  const level = things => things.flatMap(e => {
+    const icon = [...e.children].find(k => /^(svg|IMG)$/i.test(k.tagName) && seen(k)); if (!icon) return [];
+    const node = [...e.childNodes].find(n => n.nodeType === 3 && n.data.trim()); if (!node) return [];
+    const range = document.createRange(); range.selectNodeContents(node);
+    const a = icon.getBoundingClientRect(), b = range.getBoundingClientRect(), by = round((a.top + a.bottom - b.top - b.bottom) / 2);
+    if (a.height > 32 || a.bottom <= b.top || b.bottom <= a.top || range.getClientRects().length > 1 || Math.abs(by) < 1.5) return [];
+    return [`${name(e)}: the icon sits ${Math.abs(by)} ${by > 0 ? "lower" : "higher"} than the words`];
+  });
+
+  // A radius of 50% makes a circle only as long as the box is square.
+  const ovals = things => things.flatMap(e => {
+    const s = getComputedStyle(e), r = e.getBoundingClientRect();
+    if (!/%/.test(s.borderTopLeftRadius) || parseFloat(s.borderTopLeftRadius) < 50 || !drawn(e) || Math.abs(r.width - r.height) < 0.75 || Math.max(r.width, r.height) > 80) return [];
+    return [`${name(e)}: ${round(r.width)} by ${round(r.height)}, an oval instead of a circle`];
+  });
+
   const colour = text => (text.match(/[\d.]+/g) || []).map(Number);
+  // Words that hardly stand out from what is behind them.
+  const over = (top, under) => { const [r, g, b, a = 1] = colour(top); return [r, g, b].map((v, i) => v * a + under[i] * (1 - a)); };
+  const ground = e => {
+    const layers = [];
+    for (let x = e; x; x = x.parentElement || x.getRootNode().host) {
+      const s = getComputedStyle(x); if (s.backgroundImage !== "none" || s.backdropFilter !== "none") return null;
+      if (!clear(s.backgroundColor)) { layers.push(s.backgroundColor); if (!(colour(s.backgroundColor)[3] < 1)) break; }
+    }
+    return layers.reverse().reduce((under, layer) => over(layer, under), [255, 255, 255]);
+  };
+  const bright = rgb => { const [r, g, b] = rgb.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const faint = things => things.flatMap(e => {
+    const field = /^(INPUT|TEXTAREA)$/.test(e.tagName); if (!hasText(e) && !field) return [];
+    if (e.disabled || e.closest("[aria-disabled=true]") || !/^rgb/.test(getComputedStyle(e).color)) return [];
+    const under = ground(e); if (!under) return [];
+    const test = (text, what) => { const [a, b] = [bright(over(text, under)), bright(under)], by = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      return by < 3 ? [`${name(e)}${what}: contrast ${round(by)}, below 3`] : []; };
+    return [...test(getComputedStyle(e).color, field ? ", what is typed" : ""), ...(field && e.placeholder ? test(getComputedStyle(e, "::placeholder").color, ", the hint") : [])];
+  });
+
   const values = things => {
     const counts = { "text size": new Map(), "corner": new Map(), "colour": new Map() };
     const add = (kind, value, e) => { const m = counts[kind]; if (!m.has(value)) m.set(value, []); if (!m.get(value).includes(e)) m.get(value).push(e); };
@@ -233,8 +274,10 @@ var look = (() => {
     if (!e.naturalWidth) return [`${name(e)} ${e.currentSrc.split("/").pop().slice(0, 40)}: did not load`];
     const r = e.getBoundingClientRect(), fit = getComputedStyle(e).objectFit, out = [];
     const bend = (r.width / r.height) / (e.naturalWidth / e.naturalHeight);
-    if (fit === "fill" && Math.abs(bend - 1) > 0.01) out.push(`${name(e)}: ${bend > 1 ? "stretched wide" : "stretched tall"} by ${Math.round(Math.max(bend, 1 / bend) * 100 - 100)}%`);
-    if (!/\.svg|image\/svg/.test(e.currentSrc) && r.width * devicePixelRatio > e.naturalWidth * 1.05) out.push(`${name(e)}: ${e.naturalWidth} px wide, shown on ${Math.round(r.width * devicePixelRatio)}, looks soft`);
+    const vector = /\.svg|image\/svg/.test(e.currentSrc);
+    if (vector && Math.abs(bend - 1) > 0.01) out.push(`${name(e)}: its box is ${round(r.width)} by ${round(r.height)}, the picture ${e.naturalWidth} by ${e.naturalHeight}: drawn smaller or squeezed`);
+    else if (fit === "fill" && Math.abs(bend - 1) > 0.01) out.push(`${name(e)}: ${bend > 1 ? "stretched wide" : "stretched tall"} by ${Math.round(Math.max(bend, 1 / bend) * 100 - 100)}%`);
+    if (!vector && r.width * devicePixelRatio > e.naturalWidth * 1.05) out.push(`${name(e)}: ${e.naturalWidth} px wide, shown on ${Math.round(r.width * devicePixelRatio)}, looks soft`);
     return out;
   });
 
@@ -261,7 +304,7 @@ var look = (() => {
     const out = [
       ...section("Edges that almost line up", edges(parents)),
       ...section("Uneven gaps", gaps), ...section("Different from its twins", twins(parents)), ...section("Out of line in a row", lines), ...section("Almost the same size", sizes),
-      ...section("Different from its kind", kinds(things)), ...section("Not in the middle", centred(things)), ...section("Corners inside corners", corners(things)),
+      ...section("Different from its kind", kinds(things)), ...section("Not in the middle", [...centred(things), ...level(things)]), ...section("Not round", ovals(things)), ...section("Hard to read, if no picture lies behind", faint(things)), ...section("Corners inside corners", corners(things)),
       ...section("Almost the same value", near), ...section("Cut off", cut(things)), ...section("Pictures", images(things)),
       ...section("Between two pixels, may look blurred", blurred(things)), ...section("Words", words())];
     const frames = things.filter(e => e.tagName === "IFRAME").length;
@@ -279,5 +322,32 @@ var look = (() => {
     }
     return out;
   };
-  return { report, places };
+  // For the tour of look.py: what the narrow page breaks, and what each control does when it is reached.
+  const narrow = () => { const things = all(); return [...section("Cut off", cut(things)), ...section("Not round", ovals(things)), ...section("Hard to read, if no picture lies behind", faint(things))]; };
+  const LOOKS = ["outlineStyle", "outlineWidth", "outlineColor", "boxShadow", "borderTopColor", "borderBottomColor", "borderTopWidth", "borderBottomWidth", "backgroundColor", "backgroundImage", "color", "textDecorationLine", "filter", "transform", "opacity"];
+  const looks = e => [[e, null], [e, "::before"], [e, "::after"], [e.parentElement, null], [e.parentElement?.parentElement, null]].map(([x, part]) => {
+    if (!x) return ""; const s = getComputedStyle(x, part); return LOOKS.map(k => k.startsWith("outline") && (s.outlineStyle === "none" || !parseFloat(s.outlineWidth)) ? "" : s[k]).join(); }).join("|");
+  let found = [];
+  const controls = () => {      // one of each kind: twins in a list behave alike
+    const kinds = new Map();
+    for (const e of all()) if (e.matches("a[href], button, input:not([type=hidden]), select, textarea, summary, [tabindex='0'], [role=button]") && !e.disabled) {
+      const key = e.tagName + e.className + (e.id || (e.className ? "" : name(e))); if (!kinds.has(key)) kinds.set(key, e); }
+    found = [...kinds.values()].slice(0, 30);
+    return found.map(name);
+  };
+  const focus = async i => { const e = found[i], before = (document.activeElement?.blur?.(), looks(e)); e.focus({ focusVisible: true, preventScroll: true });
+    if (document.activeElement !== e && !e.getRootNode().activeElement) return true;
+    await new Promise(done => setTimeout(done, 250)); const after = looks(e); e.blur(); await new Promise(done => setTimeout(done, 60)); return after !== before; };
+  const spot = i => { const e = found[i]; e.scrollIntoView({ block: "center", behavior: "instant" }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const rounded = () => {       // the first and the last thing in a rounded box
+    found = all().filter(e => parseFloat(getComputedStyle(e).borderBottomLeftRadius) >= 6 && drawn(e) && getComputedStyle(e).overflowY === "visible" && e.children.length > 1)
+      .map(e => [...e.children].filter(seen).pop()).filter(k => k && k.getBoundingClientRect().height < 120).slice(0, 8);
+    return found.map(name);
+  };
+  const pokes = i => { const e = found[i], box = e.parentElement, r = e.getBoundingClientRect(), o = box.getBoundingClientRect(), s = getComputedStyle(e), corner = parseFloat(getComputedStyle(box).borderBottomLeftRadius);
+    return !clear(s.backgroundColor) && s.backgroundColor !== getComputedStyle(box).backgroundColor && r.left - o.left < 3 && o.bottom - r.bottom < 3 && parseFloat(s.borderBottomLeftRadius) < corner - 4; };
+  const theme = () => { const under = ground(document.body); return under ? bright(under) < 0.2 : null; };
+  const own = () => all().filter(e => e.tagName === "IMG" && e.getBoundingClientRect().height <= 120).map(name);
+
+  return { report, places, narrow, controls, focus, spot, rounded, pokes, theme, own };
 })();

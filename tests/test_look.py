@@ -97,6 +97,33 @@ class BrowserTest(unittest.TestCase):
             (Path(folder) / "broken.svg").write_text("not a picture", encoding="utf-8")
             self.assertIn("broken.svg", self.look(Path(folder) / "broken.svg", code=2)[0])
 
+    def test_the_tour(self):
+        """Everything the tour is there for, planted once each in one page."""
+        said, pictures = self.look(PAGES / "tour.html", "--width", "1000", "--tour")
+        for line in ("the page is 125 wider than the window", "no sign of focus on 1\n  #find\n", "pointing at #grow", "#grow: width 80 to 84",
+                     "#last \"Three\": its ground sticks out", "#save: width 140 to 90", "the page turned dark or light",
+                     "#find, what is typed: contrast 1", "pictures that keep their own colours, enlarge them: #logo", "nothing moved: #find, #quiet"):
+            self.assertIn(line, said)
+        for start in ("pressed-", "at-375"):
+            self.assertTrue([name for name in pictures if name.startswith(start)], start)
+
+    def test_the_tour_presses_nothing_real(self):
+        """A page from a server may hold real data."""
+        import functools
+        import http.server
+        import threading
+        quiet = type("Quiet", (http.server.SimpleHTTPRequestHandler,), {"log_message": lambda *a: None})
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(quiet, directory=str(PAGES))) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            said, _ = self.look(f"http://127.0.0.1:{server.server_address[1]}/tour.html", "--tour")
+            server.shutdown()
+        self.assertIn("Buttons were not pressed", said)
+        self.assertNotIn("#save: width", said)
+
+    def test_words_instead_of_a_selector(self):
+        said, _ = self.look(PAGES / "tour.html", "--do", "click:text=Save all", "--moved")
+        self.assertIn("#save: width 140 to 90", said)
+
     def test_what_moves(self):
         said, _ = self.look(PAGES / "slips.html", "--do", "click:#save", "--moved")
         self.assertIn("Moved or changed size: 2", said)
