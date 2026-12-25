@@ -15,9 +15,10 @@ var look = (() => {
   const seen = e => {
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     const forReaders = (r.width <= 2 && r.height <= 2 && s.overflow !== "visible") || s.clip === "rect(0px, 0px, 0px, 0px)" || /inset\((50|100)%/.test(s.clipPath);
-    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.opacity !== "0" && !forReaders && r.right + scrollX > 0 && e.id !== "look-grid";
+    const shown = e.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) ?? true;   // also not inside something see-through or closed
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.opacity !== "0" && shown && !forReaders && r.right + scrollX > 0 && e.id !== "look-grid";
   };
-  const clear = c => c === "transparent" || /, 0\)$/.test(c);
+  const clear = c => c === "transparent" || /(^rgba\(.*,|\/) ?0\)$/.test(c);     // rgb(0, 100, 0) ends in 0 too
   const hasText = e => [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
   const drawn = e => {
     const s = getComputedStyle(e);
@@ -213,7 +214,13 @@ var look = (() => {
     return [`${name(e)}: ${round(r.width)} by ${round(r.height)}, an oval instead of a circle`];
   });
 
-  const colour = text => (text.match(/[\d.]+/g) || []).map(Number);
+  let brush;
+  const colour = text => {       // red, green, blue, and how solid if not fully
+    if (/^rgb/.test(text)) return (text.match(/[\d.]+/g) || []).map(Number);
+    brush ||= document.createElement("canvas").getContext("2d", { willReadFrequently: true });     // oklch() and the like: let the browser paint it
+    brush.clearRect(0, 0, 1, 1); brush.fillStyle = text; brush.fillRect(0, 0, 1, 1);
+    const [r, g, b, a] = brush.getImageData(0, 0, 1, 1).data; return a < 255 ? [r, g, b, round(a / 255)] : [r, g, b];
+  };
   // Words that hardly stand out from what is behind them.
   const over = (top, under) => { const [r, g, b, a = 1] = colour(top); return [r, g, b].map((v, i) => v * a + under[i] * (1 - a)); };
   const canvas = () => {         // what the browser paints itself: white, or nearly black with color-scheme: dark
@@ -231,7 +238,7 @@ var look = (() => {
   const bright = rgb => { const [r, g, b] = rgb.map(v => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
   const faint = things => things.flatMap(e => {
     const field = /^(INPUT|TEXTAREA)$/.test(e.tagName); if (!hasText(e) && !field) return [];
-    if (e.disabled || e.closest("[aria-disabled=true]") || !/^rgb/.test(getComputedStyle(e).color)) return [];
+    if (e.disabled || e.closest("[aria-disabled=true]")) return [];
     const under = ground(e); if (!under) return [];
     const test = (text, what) => { const [a, b] = [bright(over(text, under)), bright(under)], by = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
       return by < 3 ? [`${name(e)}${what}: contrast ${round(by)}, below 3`] : []; };
@@ -265,7 +272,8 @@ var look = (() => {
     used.push(`colours: ${list.length}`);
     list.forEach(([a, x], i) => list.slice(i + 1).forEach(([b, y]) => {
       const [p, q] = [colour(a), colour(b)];
-      if (p.length === q.length && p.length > 2 && (p[3] ?? 1) === (q[3] ?? 1) && slip(x, y, Math.max(...[0, 1, 2].map(k => Math.abs(p[k] - q[k]))), 6))
+      const by = Math.max(...[0, 1, 2].map(k => Math.abs(p[k] - q[k])));     // 0: one colour, written in two ways
+      if (p.length === q.length && p.length > 2 && (p[3] ?? 1) === (q[3] ?? 1) && by && slip(x, y, by, 6))
         near.push(`colour ${a} (${x.length}, ${name(x[0])}) and ${b} (${y.length}, ${name(y[0])})`);
     }));
     return { near, used };
@@ -283,15 +291,26 @@ var look = (() => {
     return out;
   };
 
+  const inFile = e => {          // with srcset, naturalWidth is not what the file holds, but the size it is meant for
+    const sets = [e, ...(e.closest("picture")?.querySelectorAll("source") || [])].map(s => s.srcset).join(", ");
+    for (const [, address, number, kind] of sets.matchAll(/(\S+)\s+([\d.]+)([wx])/g))
+      if (URL.canParse?.(address, document.baseURI) && new URL(address, document.baseURI).href === e.currentSrc) return kind === "w" ? +number : e.naturalWidth * number;
+    return e.naturalWidth;
+  };
   const images = things => things.filter(e => e.tagName === "IMG").flatMap(e => {
     if (!e.complete) return [];
     if (!e.naturalWidth) return [`${name(e)} ${e.currentSrc.split("/").pop().slice(0, 40)}: did not load`];
-    const r = e.getBoundingClientRect(), fit = getComputedStyle(e).objectFit, out = [];
-    const bend = (r.width / r.height) / (e.naturalWidth / e.naturalHeight);
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e), fit = s.objectFit, out = [];
+    const room = (side, a, b) => r[side] - [`padding${a}`, `padding${b}`, `border${a}Width`, `border${b}Width`].reduce((sum, k) => sum + parseFloat(s[k]), 0);
+    const wide = room("width", "Left", "Right"), high = room("height", "Top", "Bottom");      // where the picture is drawn
+    const bend = (wide / high) / (e.naturalWidth / e.naturalHeight);
     const vector = /\.svg|image\/svg/.test(e.currentSrc);
     if (vector && Math.abs(bend - 1) > 0.01) out.push(`${name(e)}: its box is ${round(r.width)} by ${round(r.height)}, the picture ${e.naturalWidth} by ${e.naturalHeight}: drawn smaller or squeezed`);
     else if (fit === "fill" && Math.abs(bend - 1) > 0.01) out.push(`${name(e)}: ${bend > 1 ? "stretched wide" : "stretched tall"} by ${Math.round(Math.max(bend, 1 / bend) * 100 - 100)}%`);
-    if (!vector && r.width * devicePixelRatio > e.naturalWidth * 1.05) out.push(`${name(e)}: ${e.naturalWidth} px wide, shown on ${Math.round(r.width * devicePixelRatio)}, looks soft`);
+    const x = wide / e.naturalWidth, y = high / e.naturalHeight;
+    const times = { contain: Math.min(x, y), cover: Math.max(x, y), none: 1, "scale-down": Math.min(1, x, y) }[fit] ?? x;
+    const has = inFile(e), needs = e.naturalWidth * times * devicePixelRatio;
+    if (!vector && needs > has * 1.05) out.push(`${name(e)}: ${has} px wide, shown on ${Math.round(needs)}, looks soft`);
     return out;
   });
 
@@ -303,12 +322,13 @@ var look = (() => {
   };
 
   const words = () => {
-    const text = document.body.innerText, out = [];
+    const own = e => [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join("");
+    const text = [document.body, ...all()].filter(e => !e.closest("pre, code, kbd, samp")).map(own).join("\n"), out = [];     // code is typed as code is
     const both = (a, b, what) => { if (a.test(text) && b.test(text)) out.push(what); };
     both(/\.\.\./, /…/, "three dots and the … sign are both used");
     both(/\w'\w/, /\w’\w/, "straight and curly apostrophes are both used");
     both(/"/, /[“”]/, "straight and curly quotation marks are both used");
-    for (const e of all()) if (hasText(e) && /\S[  ]{2,}\S/.test([...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join("")) && /pre/.test(getComputedStyle(e).whiteSpace)) out.push(`${name(e)}: two spaces in a row`);
+    for (const e of all()) if (hasText(e) && !e.closest("pre, code, kbd, samp") && /\S[  ]{2,}\S/.test([...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join("")) && /pre/.test(getComputedStyle(e).whiteSpace)) out.push(`${name(e)}: two spaces in a row`);
     return out;
   };
 

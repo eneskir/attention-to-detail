@@ -11,6 +11,7 @@ Pictures go to --out, or to a new temporary folder. What --measure prints are pl
 
 import argparse
 import base64
+import contextlib
 import glob
 import html
 import json
@@ -37,8 +38,9 @@ def find_browser(environ=os.environ):
     if environ.get("LOOK_BROWSER"):
         return environ["LOOK_BROWSER"]
     for name in ("google-chrome", "chromium", "chromium-browser", "microsoft-edge", "brave-browser", "chrome", "msedge", "brave"):
-        if shutil.which(name):
-            return shutil.which(name)
+        found = shutil.which(name)
+        if found and os.path.isabs(found):  # not from the current folder, which may be a stranger's project
+            return found
     roots = [environ.get(name) for name in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA")]
     places = [Path(root) / rest for root in roots if root for rest in (
         "Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe",
@@ -168,9 +170,14 @@ class Page:
 
     def open(self, address):
         self.loaded = False
-        problem = self.call("Page.navigate", url=address).get("errorText")
-        if problem:
-            raise OSError(f"cannot open {address}: {problem}")
+        answer = self.call("Page.navigate", url=address)
+        # With a #part, the same address again only scrolls. To load afresh, leave the page first.
+        if not answer.get("errorText") and "loaderId" not in answer:
+            self.call("Page.navigate", url="about:blank")
+            self.loaded = False
+            answer = self.call("Page.navigate", url=address)
+        if answer.get("errorText"):
+            raise OSError(f"cannot open {address}: {answer['errorText']}")
         for _ in range(150):
             # the event may still be the one of the page before
             if self.run("document.readyState") == "complete" and self.loaded:
@@ -182,17 +189,20 @@ class Page:
     def wait(self, milliseconds):
         time.sleep(milliseconds / 1000)
 
-    def box(self, selector, scroll=False):
-        """The box of the first match, in page coordinates. text=Save finds what says Save."""
+    def box(self, selector, scroll=False, then=""):
+        """The box of the first match, in page coordinates. text=Save finds what says Save. then is run on it first."""
         find = f"document.querySelector({json.dumps(selector)})"
         if selector.startswith("text="):
             find = f"""(w => [...document.querySelectorAll("button, a, label, summary, [role], input, h1, h2, h3, p, span, td, li, div")].filter(e => e.getClientRects().length
                 && (e.innerText || e.value || "").trim().toLowerCase() === w).pop())({json.dumps(selector[5:].strip().lower())})"""
         found = self.run(f"""(() => {{ const e = {find}; if (!e) return null;
             if ({json.dumps(scroll)}) e.scrollIntoView({{block: "nearest", inline: "nearest"}});
+            {then};
             const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height, scrollX, scrollY]; }})()""")
         if not found:
             raise ValueError(f"nothing matches {selector}")
+        if found == "hidden":
+            raise ValueError(f"{selector} is hidden")
         return found
 
     def do(self, step):
@@ -200,7 +210,10 @@ class Page:
         if kind == "wait":
             self.wait(min(int(value), 20000))
         elif kind in ("hover", "click", "hold"):
-            x, y, w, h, _, _ = self.box(value, scroll=True)
+            # see-through things can be pressed, hidden and closed ones cannot
+            x, y, w, h, _, _ = self.box(value, scroll=True, then='if (!e.checkVisibility({visibilityProperty: true})) return "hidden"')
+            if not w or not h:  # the pointer would press on the corner of the window instead
+                raise ValueError(f"{value} has no size, it may be hidden")
             spot = {"x": x + w / 2, "y": y + h / 2}
             self.call("Input.dispatchMouseEvent", type="mouseMoved", **spot)
             if kind != "hover":
@@ -208,8 +221,9 @@ class Page:
             if kind == "click":
                 self.call("Input.dispatchMouseEvent", type="mouseReleased", button="left", clickCount=1, **spot)
         elif kind == "focus":
-            self.box(value)
-            self.run(f"document.querySelector({json.dumps(value)}).focus({{focusVisible: true}})")
+            # the words may stand in a span inside the button
+            self.box(value, then="""e.focus({focusVisible: true});
+                if (document.activeElement !== e) e.closest("a[href], button, input, select, textarea, summary, [tabindex]")?.focus({focusVisible: true})""")
         elif kind == "type":
             self.call("Input.insertText", text=value)
         elif kind == "press":
@@ -239,11 +253,14 @@ class Page:
                 self.call("Browser.close")
         except (OSError, ValueError):
             pass
+        if hasattr(self, "socket"):
+            self.socket.plug.close()
         try:
             self.program.wait(5)
         except subprocess.TimeoutExpired:
             self.program.kill()
-            self.program.wait()
+            with contextlib.suppress(subprocess.TimeoutExpired):  # on a busy computer it can take minutes to be gone
+                self.program.wait(10)
         for _ in range(20):
             shutil.rmtree(self.profile, ignore_errors=True)
             if not os.path.exists(self.profile):
@@ -295,7 +312,10 @@ def pixels(parts, times):
 def area_of(page, text):
     """x,y,w,h or a selector, with a little room around it."""
     if re.fullmatch(r"-?\d+(\.\d+)?(,-?\d+(\.\d+)?){3}", text):
-        return [float(part) for part in text.split(",")]
+        area = [float(part) for part in text.split(",")]
+        if area[2] <= 0 or area[3] <= 0:
+            raise ValueError(f"{text} has no size: it is x,y,width,height")
+        return area
     x, y, w, h, right, down = page.box(text)
     if not w or not h:
         raise ValueError(f"{text} has no size, it may be hidden")
@@ -304,12 +324,16 @@ def area_of(page, text):
 
 def whole(page, out, name):
     """The full page in parts that an AI tool can look at."""
-    wide, tall = page.run("(e => [Math.ceil(e.scrollWidth), Math.ceil(document.body.getBoundingClientRect().bottom + scrollY + 16)])(document.documentElement)")
+    # A short page ends with its body. A longer one may hold more than its body, which is often only as high as the window.
+    wide, tall = page.run("""(e => [Math.ceil(e.scrollWidth), Math.ceil(Math.max(document.body.getBoundingClientRect().bottom + scrollY + 16,
+        e.scrollHeight > innerHeight ? e.scrollHeight : 0))])(document.documentElement)""")
     for part, top in enumerate(range(0, tall, 1400), 1):
         page.picture(out / f"{name}-{part}.png", [0, top, min(wide, LONGEST), min(1400, tall - top)])
 
 
 MOST = 30  # controls in one tour
+SCROLL_THROUGH = """(async () => { for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 30; y += innerHeight, n++) {
+  scrollTo({top: y, behavior: "instant"}); await new Promise(done => setTimeout(done, 60)); } scrollTo({top: 0, behavior: "instant"}); })()"""
 
 
 def pixels_of(png):
@@ -366,7 +390,7 @@ def moved(before, after):
 def tour(page, given, out, measure, address):
     """What is easily forgotten: other widths, the keyboard, the pointer, and every button once."""
     def ask(script):
-        return page.run(f"look.{script}")
+        return page.run(f"window.lookTool.{script}")
 
     def size(width):
         page.call("Emulation.setDeviceMetricsOverride", width=width, height=given.height, deviceScaleFactor=given.scale, mobile=False)
@@ -374,6 +398,7 @@ def tour(page, given, out, measure, address):
 
     def fresh():
         page.open(address)
+        page.run(SCROLL_THROUGH)  # what appears only when scrolled to has appeared
         page.run(f"{measure}; 0")
         for step in given.do:
             page.do(step)
@@ -517,11 +542,11 @@ def main(argv=None):
                 print(f"look: not a picture the browser can show: {', '.join(broken)}", file=sys.stderr)
             return 2 if broken else 0
         page.open(files[0].as_uri() if files[0] else names[0])
-        page.run("""(async () => { for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 30; y += innerHeight, n++) {
-            scrollTo({top: y, behavior: "instant"}); await new Promise(done => setTimeout(done, 60)); } scrollTo({top: 0, behavior: "instant"}); })()""")
+        page.run(SCROLL_THROUGH)
         page.wait(200)  # pictures that wait until they are scrolled to are there now
-        measure = (HERE / "measure.js").read_text(encoding="utf-8")
-        before = page.run(f"{measure}; look.places()") if given.moved else None
+        # inside a function, so that a page with a "look" of its own is no matter
+        measure = "window.lookTool = (() => {" + (HERE / "measure.js").read_text(encoding="utf-8") + "\nreturn look; })()"
+        before = page.run(f"{measure}; window.lookTool.places()") if given.moved else None
         for step in given.do:
             page.do(step)
         page.picture(out / "whole.png")
@@ -539,10 +564,10 @@ def main(argv=None):
             page.picture(out / f"zoom-{number}.png", area, times)
             page.run(f"{GRID}(0)")
         if given.moved:
-            lines = moved(before, page.run(f"{measure}; look.places()"))
+            lines = moved(before, page.run(f"{measure}; window.lookTool.places()"))
             print(f"Moved or changed size: {len(lines)}", *lines[:40], sep="\n")
         if given.measure:
-            print(page.run(f"{measure}; look.report()"))
+            print(page.run(f"{measure}; window.lookTool.report()"))
         if given.tour:
             tour(page, given, out, measure, files[0].as_uri() if files[0] else names[0])
         if small:

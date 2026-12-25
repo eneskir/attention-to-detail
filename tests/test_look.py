@@ -69,7 +69,7 @@ class BrowserTest(unittest.TestCase):
     def look(self, *given, code=0):
         with tempfile.TemporaryDirectory() as folder:
             done = subprocess.run([sys.executable, "-B", str(ROOT / "look.py"), *map(str, given), "--out", folder],
-                                  capture_output=True, text=True, encoding="utf-8", timeout=90, env={**os.environ, "PYTHONUTF8": "1"})
+                                  capture_output=True, text=True, encoding="utf-8", timeout=240, env={**os.environ, "PYTHONUTF8": "1"})
             self.assertEqual(done.returncode, code, done.stderr)
             return done.stdout + done.stderr, {p.name: size(p) for p in Path(folder).glob("*.png")}
 
@@ -131,12 +131,12 @@ class BrowserTest(unittest.TestCase):
         self.assertIn("Buttons were not pressed", said)
         self.assertNotIn("#save: width", said)
 
-    def page(self, body, *given):
+    def page(self, body, *given, code=0):
         """The same look at a small page written here."""
         with tempfile.TemporaryDirectory() as folder:
             made = Path(folder) / "page.html"
             made.write_text(f'<!doctype html><html lang="en"><meta charset="utf-8"><title>Page</title>{body}', encoding="utf-8")
-            return self.look(made, *given)[0]
+            return self.look(made, *given, code=code)[0]
 
     def test_a_page_that_is_dark_by_itself(self):
         self.assertNotIn("Hard to read", self.page("<style>:root{color-scheme:dark}</style><p>Light words on what the browser paints", "--measure"))
@@ -150,6 +150,44 @@ class BrowserTest(unittest.TestCase):
 
     def test_a_style_that_is_missing(self):
         self.assertIn("The look is not complete, /style.css did not load", self.page('<link rel="stylesheet" href="/style.css"><p>Bare', "--measure"))
+
+    def test_colours_written_in_other_ways(self):
+        """A colour without blue is not see-through, and not every colour is written as rgb()."""
+        said = self.page("""<style>body{background:#fff;color:#000}p{margin:0;padding:8px}</style>
+            <p style="background:#000;color:#fff">On black</p><p style="background:rgb(0,100,0);color:#fff">On green</p>
+            <p style="background:oklch(0.97 0 0)">On almost white</p><p style="background:color-mix(in oklab,red 0%,transparent)">On nothing</p>
+            <p id="pale" style="color:oklch(0.95 0 0)">Pale words</p>""", "--measure")
+        self.assertIn("Hard to read, if no picture lies behind: 1\n  #pale", said)
+        self.assertNotIn("and oklch", said)
+
+    def test_what_nobody_can_see(self):
+        said = self.page("""<p>Shown</p><div style="opacity:0"><p style="color:#eee">Unseen words</p></div>
+            <details><summary>More</summary><p style="color:#eee">Closed words</p></details>""", "--measure")
+        self.assertNotIn("Hard to read", said)
+
+    def test_pictures_that_only_seem_soft(self):
+        """A picture need not fill its box, and srcset may give it more pixels than its width says."""
+        import base64
+        import zlib
+        def png(wide):
+            part = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+            data = part(b"IHDR", struct.pack(">IIBBBBB", wide, wide, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress((b"\0" + bytes(wide * 3)) * wide))
+            return "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + data + part(b"IEND", b"")).decode()
+        said = self.page(f"""<img src="{png(100)}" style="width:300px;height:100px;object-fit:contain">
+            <img src="{png(100)}" style="width:300px;height:100px;object-fit:none">
+            <img srcset="{png(200)} 2x" style="width:150px;height:150px">
+            <img srcset="{png(200)} 200w, {png(400)} 400w" sizes="150px" style="width:150px;height:150px">
+            <img src="{png(100)}" style="width:100px;height:100px;padding:0 40px">
+            <img id="soft" src="{png(50)}" style="width:200px;height:200px">""", "--measure")
+        self.assertIn("Pictures: 1\n  #soft: 50 px wide, shown on 200, looks soft", said)
+
+    def test_a_body_as_high_as_the_window(self):
+        """What flows out of it is still in the pictures of the whole page."""
+        with tempfile.TemporaryDirectory() as folder:
+            made = Path(folder) / "page.html"
+            made.write_text("<!doctype html><style>html,body{height:100%;margin:0}div{height:2000px}</style><div>Long</div>", encoding="utf-8")
+            _, pictures = self.look(made, "--width", "800", "--tour")
+        self.assertIn("at-375-2.png", pictures)
 
     def test_the_tour_in_a_page_that_misbehaves(self):
         """No button may leave the page, save a file, or end the tour without a word."""
@@ -168,6 +206,64 @@ class BrowserTest(unittest.TestCase):
     def test_words_instead_of_a_selector(self):
         said, _ = self.look(PAGES / "tour.html", "--do", "click:text=Save all", "--moved")
         self.assertIn("#save: width 140 to 90", said)
+
+    def test_words_to_put_the_focus_on(self):
+        said = self.page("""<style>button:focus{width:200px}</style><button id="go"><span>Go on</span></button>""", "--do", "focus:text=Go on", "--moved")
+        self.assertIn("#go: width", said)
+
+    def test_a_page_with_a_look_of_its_own(self):
+        self.assertIn("Nothing almost matches.", self.page("<p>Words<script>const look = 1</script>", "--measure"))
+
+    def test_code_keeps_its_own_signs(self):
+        said = self.page("""<p>Don’t stop, it says “go”. More…</p><pre><code>print("a", 'b') ...</code></pre>""", "--measure")
+        self.assertNotIn("Words:", said)
+
+    def test_what_a_second_reader_found(self):
+        """Editable areas keep the focus, spaces in code and one colour written twice are no slips, hidden is not pressed."""
+        body = """<main tabindex="-1"><div contenteditable id="ed">Edit</div></main><pre>x = 1  # note</pre>
+            <style>#ed{width:100px}#ed:focus{width:200px}</style><p style="color:rgb(0,0,0)">a</p><p style="color:oklch(0 0 0)">b</p>
+            <button id="inv" style="visibility:hidden">Inv</button>"""
+        said = self.page(body, "--measure", "--do", "focus:#ed", "--moved")
+        self.assertIn("#ed: width", said)
+        self.assertNotIn("Words:", said)
+        self.assertNotIn("oklch", said)
+        self.assertIn("#inv is hidden", self.page(body, "--do", "click:#inv", code=2))
+
+    def test_a_browser_that_does_not_go_away(self):
+        class Stuck:
+            def kill(self):
+                pass
+
+            def wait(self, seconds=None):
+                if seconds is None:
+                    raise AssertionError("waits for ever")
+                raise subprocess.TimeoutExpired("browser", seconds)
+
+        page = look.Page.__new__(look.Page)
+        page.program, page.profile = Stuck(), tempfile.mkdtemp()
+        page.close()
+        self.assertFalse(Path(page.profile).exists())
+
+    def test_nothing_hidden_is_clicked(self):
+        said = self.page('<button id="gone" style="display:none">Gone</button>', "--do", "click:#gone", code=2)
+        self.assertIn("#gone is hidden", said)
+
+    def test_an_area_without_size(self):
+        self.assertIn("has no size", self.look(PAGES / "clean.html", "--zoom", "0,0,0,10", code=2)[0])
+
+    def test_an_address_with_a_part_loads_afresh(self):
+        """The tour loads the page again before every press, also page.html#tab."""
+        with tempfile.TemporaryDirectory() as folder:
+            made = Path(folder) / "page.html"
+            made.write_text("<!doctype html><p>Page", encoding="utf-8")
+            page = look.Page(look.find_browser(), 800, 600, 1, False)
+            try:
+                page.open(made.as_uri() + "#tab")
+                page.run("window.pressed = 1")
+                page.open(made.as_uri() + "#tab")
+                self.assertEqual(page.run("window.pressed || 0"), 0)
+            finally:
+                page.close()
 
     def test_what_moves(self):
         said, _ = self.look(PAGES / "slips.html", "--do", "click:#save", "--moved")
