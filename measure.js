@@ -2,6 +2,7 @@
 // Run it in the page with any browser tool, then call look.report(). look.py does this for you.
 var look = (() => {
   const NEAR = 4;       // px: closer than this and not equal looks like a slip, further apart looks like a choice
+  const FAR = 8;        // the same, for things that stand right below each other
   const LINES = 12;     // lines per heading
   const round = n => Math.round(n * 100) / 100;
   const name = e => {
@@ -13,7 +14,8 @@ var look = (() => {
   };
   const seen = e => {
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
-    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.opacity !== "0" && e.id !== "look-grid";
+    const forReaders = (r.width <= 2 && r.height <= 2 && s.overflow !== "visible") || s.clip === "rect(0px, 0px, 0px, 0px)" || /inset\((50|100)%/.test(s.clipPath);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.opacity !== "0" && !forReaders && r.right + scrollX > 0 && e.id !== "look-grid";
   };
   const clear = c => c === "transparent" || /, 0\)$/.test(c);
   const hasText = e => [...e.childNodes].some(n => n.nodeType === 3 && n.data.trim());
@@ -23,27 +25,41 @@ var look = (() => {
       || ["Top", "Right", "Bottom", "Left"].some(k => parseFloat(s[`border${k}Width`]) > 0 && !clear(s[`border${k}Color`]))
       || /^(IMG|SVG|CANVAS|VIDEO|INPUT|SELECT|TEXTAREA|BUTTON)$/i.test(e.tagName);
   };
-  const all = () => [...document.body.querySelectorAll("*")].filter(e => !e.closest("svg")?.contains(e.parentElement) && seen(e));
-  const inkBox = e => {           // text: the box of the words, not of the line that holds them
-    if (drawn(e) || !hasText(e)) return e.getBoundingClientRect();
+  const inside = root => [...root.querySelectorAll("*")].flatMap(e => e.shadowRoot ? [e, ...inside(e.shadowRoot)] : [e]);   // open web components too
+  const all = () => inside(document.body).filter(e => !e.closest("svg")?.contains(e.parentElement) && !/^(SCRIPT|STYLE|BR)$/.test(e.tagName) && seen(e));
+  const textBox = e => {         // the box of the words, not of the line that holds them
     const range = document.createRange(); range.selectNodeContents(e); return range.getBoundingClientRect();
   };
-  const section = (title, found) => found.length
-    ? [`${title}: ${found.length}`, ...found.slice(0, LINES).map(x => "  " + x), ...(found.length > LINES ? [`  and ${found.length - LINES} more`] : [])] : [];
+  const inkLeft = e => {         // where the first thing that can be seen inside begins
+    if (drawn(e)) return e.getBoundingClientRect().left;
+    const inner = [...e.children].filter(seen).map(inkLeft);
+    if (hasText(e)) inner.push(textBox(e).left);
+    return Math.min(...inner, Infinity);
+  };
+  const section = (title, found) => {
+    if (!found.length) return [];
+    const times = new Map(); found.forEach(x => times.set(x, (times.get(x) || 0) + 1));
+    const lines = [...times].map(([x, n]) => `  ${x}${n > 1 ? ` (${n} times)` : ""}`);
+    return [`${title}: ${found.length}`, ...lines.slice(0, LINES), ...(lines.length > LINES ? [`  and ${lines.length - LINES} more`] : [])];
+  };
 
-  const edges = (items, side) => {
-    const groups = new Map();
-    for (const { e, r } of items) {
-      const at = Math.round((r[side] + (side === "top" ? scrollY : scrollX)) * 2) / 2;
-      groups.set(at, [...(groups.get(at) || []), e]);
-    }
-    const sorted = [...groups].sort((a, b) => a[0] - b[0]), out = [];
-    for (let i = 1; i < sorted.length; i++) {
-      const [a, b] = [sorted[i - 1], sorted[i]];
-      if (b[0] - a[0] <= NEAR && b[0] - a[0] >= 0.5 && Math.max(a[1].length, b[1].length) > 1) {
-        const [many, few] = a[1].length >= b[1].length ? [a, b] : [b, a];
-        out.push(`${side} ${few[0]}: ${few[1].slice(0, 2).map(name).join(", ")}, but ${many[0]} for ${many[1].length} others, such as ${name(many[1][0])}`);
-      }
+  // Things below each other in one parent: their left edges, and the right edges of boxes, are meant to line up.
+  const edges = parents => {
+    const out = [];
+    for (const parent of parents) {
+      const kids = [...parent.children].filter(e => seen(e) && !/^(absolute|fixed)$/.test(getComputedStyle(e).position));
+      const boxes = kids.map(e => e.getBoundingClientRect());
+      if (kids.length < 3 || !boxes.every((b, i) => !i || b.top >= boxes[i - 1].bottom - 1)) continue;
+      const compare = (side, list) => {
+        const known = list.filter(x => isFinite(x.at)); if (known.length < 3) return;
+        const usual = [...known].sort((a, b) => a.at - b.at)[Math.floor(known.length / 2)].at, same = known.filter(x => Math.abs(x.at - usual) < 1);
+        if (same.length < 2 || same.length <= known.length / 2) return;
+        for (const x of known) { const by = Math.abs(x.at - usual); if (by >= 1 && by <= FAR)
+          out.push(`${side} ${round(x.at)}: ${name(x.e)}, but ${round(usual)} for ${same.length} others above and below it, such as ${name(same[0].e)}`); }
+      };
+      const middle = e => /center|right|end/.test(getComputedStyle(e).textAlign) || (/flex|grid/.test(getComputedStyle(parent).display) && /center/.test(getComputedStyle(parent).alignItems));
+      compare("left", kids.filter(e => !middle(e)).map(e => ({ e, at: inkLeft(e) + scrollX })));
+      compare("right", kids.filter(e => drawn(e) && !middle(e)).map(e => ({ e, at: e.getBoundingClientRect().right + scrollX })));
     }
     return out;
   };
@@ -53,13 +69,13 @@ var look = (() => {
     for (const parent of parents) {
       const kids = [...parent.children].filter(e => seen(e) && !/^(absolute|fixed)$/.test(getComputedStyle(e).position))
         .map(e => ({ e, r: e.getBoundingClientRect() }));
-      if (kids.length < 2) continue;
+      if (kids.length < 2 || kids.every(k => getComputedStyle(k.e).display === "inline")) continue;   // words in a sentence
       const across = kids.every((k, i) => !i || k.r.left >= kids[i - 1].r.right - 1);
       const down = kids.every((k, i) => !i || k.r.top >= kids[i - 1].r.bottom - 1);
       if (kids.length > 2 && across !== down) {
         const list = kids.slice(1).map((k, i) => round(across ? k.r.left - kids[i].r.right : k.r.top - kids[i].r.bottom));
         const usual = [...list].sort((a, b) => list.filter(x => x === b).length - list.filter(x => x === a).length)[0];
-        list.forEach((gap, i) => { if (Math.abs(gap - usual) >= 0.5 && Math.abs(gap - usual) <= 8 && list.filter(x => Math.abs(x - usual) < 0.5).length > list.length / 2)
+        list.forEach((gap, i) => { if (usual > 0.5 && Math.abs(gap - usual) >= 0.5 && Math.abs(gap - usual) <= 8 && list.filter(x => Math.abs(x - usual) < 0.5).length > list.length / 2)
           gaps.push(`${gap} between ${name(kids[i].e)} and ${name(kids[i + 1].e)}, but ${usual} elsewhere in ${name(parent)}`); });
       }
       if (across && !down) {
@@ -73,7 +89,7 @@ var look = (() => {
       for (const k of kids) { const key = k.e.tagName + k.e.className; alike.set(key, [...(alike.get(key) || []), k]); }
       for (const same of alike.values()) for (const side of across ? ["height"] : ["width", "height"]) {
         const list = same.map(k => round(k.r[side])), usual = [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
-        same.forEach((k, i) => { if (same.length > 2 && Math.abs(list[i] - usual) >= 0.5 && Math.abs(list[i] - usual) <= NEAR)
+        same.forEach((k, i) => { if (same.length > 2 && drawn(k.e) && Math.abs(list[i] - usual) >= 0.5 && Math.abs(list[i] - usual) <= NEAR)
           sizes.push(`${side} ${list[i]}: ${name(k.e)}, but ${usual} for its neighbours`); });
       }
     }
@@ -93,17 +109,19 @@ var look = (() => {
       const off = group.map(v => Math.abs(v - usual) >= 0.5 && Math.abs(v - usual) <= 8 ? round(v - usual) : 0);
       off.forEach((by, i) => by && say(i, by, round(usual))); return off;
     };
-    const walk = (items, nodes, shift) => {
+    const walk = (items, nodes, shift, taller) => {
       const kids = nodes.map(n => [...n.children].filter(seen)), count = Math.min(...kids.map(k => k.length));
       if (kids.some(k => k.length !== count)) return;
+      if (/^(svg|TR)$/i.test(nodes[0].tagName)) return;
       let known = shift;
       for (let i = 0; i < count; i++) {
         const same = kids.map(k => k[i]); if (same.some(e => e.tagName !== same[0].tagName)) return;
         const boxes = same.map(e => e.getBoundingClientRect()), home = items.map(e => e.getBoundingClientRect());
         const top = compare(boxes.map((b, k) => b.top - home[k].top), () => 0);
         if (top) { top.forEach((by, k) => { if (by && Math.abs(by - known[k]) >= 0.5) out.push(`${name(same[k])} starts ${Math.abs(by)} ${by > 0 ? "lower" : "higher"} than in the others`); }); known = top; }
-        compare(boxes.map(b => b.height), (k, by, usual) => out.push(`${name(same[k])} is ${round(usual + by)} high, ${usual} in the others`));
-        walk(items, same, known);
+        const high = compare(boxes.map(b => b.height), () => 0);
+        if (high) high.forEach((by, k) => { if (by && Math.abs(by - taller[k]) >= 0.75) out.push(`${name(same[k])} is ${round(boxes[k].height)} high, ${round(boxes[k].height - by)} in the others`); });
+        walk(items, same, known, high || taller);
       }
     };
     for (const parent of parents) {
@@ -114,21 +132,42 @@ var look = (() => {
         const text = items.map(firstText);
         if (text.every(Boolean) && items.every(e => e.children.length)) compare(text.map((b, i) => b.left - items[i].getBoundingClientRect().left),
           (i, by, usual) => out.push(`the text in ${name(items[i])} starts ${round(usual + by)} from its left, ${usual} in the others`));
-        walk(items, items, items.map(() => 0));
+        walk(items, items, items.map(() => 0), items.map(() => 0));
       }
     }
     return out;
   };
 
+  // The same kind of thing anywhere on the page: buttons and fields are as high as each other, boxes have the same space inside.
+  const kinds = things => {
+    const out = [], sort = new Map();
+    for (const e of things) if (drawn(e) && (e.classList[0] || /^(BUTTON|INPUT|SELECT)$/.test(e.tagName)) && !e.closest("svg")) {
+      const key = e.tagName + "." + (e.classList[0] || e.type || ""); sort.set(key, [...(sort.get(key) || []), e]); }
+    const odd = (group, value, say, also) => {
+      const list = group.map(value), usual = [...list].sort((a, b) => list.filter(x => x === b).length - list.filter(x => x === a).length)[0];
+      const same = list.filter(x => x === usual).length, off = list.map(x => round(Math.abs(x - usual))), few = list.length === 2 || same > list.length / 2;
+      if (few) list.forEach((x, i) => { if (usual && off[i] >= 0.5 && off[i] <= NEAR && !(also && also(group[i]))) out.push(say(group[i], x, usual, group[list.indexOf(usual)])); });
+    };
+    for (const group of sort.values()) {
+      if (group.length < 2) continue;
+      if (/^(BUTTON|INPUT|SELECT)$/.test(group[0].tagName)) odd(group, e => round(e.getBoundingClientRect().height), (e, x, usual, like) => `${name(e)} is ${x} high, ${usual} in others such as ${name(like)}`);
+      const inner = (e, side) => round(parseFloat(getComputedStyle(e)[`padding${side}`]));
+      for (const [side, other] of [["Left", "Right"], ["Right", "Left"], ["Top", "Bottom"], ["Bottom", "Top"]]) odd(group, e => inner(e, side),
+        (e, x, usual, like) => `${name(e)} has ${x} inside at the ${side.toLowerCase()}, ${usual} in others such as ${name(like)}`,
+        e => inner(e, side) === inner(e, other));   // less on both sides is a smaller size, less on one side is a slip
+    }
+    return out;
+  };
+
   const centred = things => things.flatMap(e => {
+    const s = getComputedStyle(e), outer = e.getBoundingClientRect(), flex = /flex|grid/.test(s.display);
     if (!/^(BUTTON|A)$/.test(e.tagName) && e.getAttribute("role") !== "button") return [];
-    if (!drawn(e)) return [];
-    const range = document.createRange(); range.selectNodeContents(e);
-    const inner = range.getBoundingClientRect(), outer = e.getBoundingClientRect();
+    if (!drawn(e) || outer.height > 72 || !(flex ? /center/.test(s.justifyContent) : s.textAlign === "center")) return [];
+    const inner = textBox(e);
     if (!inner.width || inner.width > outer.width) return [];
     const x = round((inner.left + inner.right - outer.left - outer.right) / 2), y = round((inner.top + inner.bottom - outer.top - outer.bottom) / 2);
-    const off = [Math.abs(x) >= 0.75 && Math.abs(x) <= 6 && `${Math.abs(x)} to the ${x > 0 ? "right" : "left"}`,
-      Math.abs(y) >= 0.75 && Math.abs(y) <= 6 && `${Math.abs(y)} too ${y > 0 ? "low" : "high"}`].filter(Boolean);
+    const off = [Math.abs(x) >= 1.5 && Math.abs(x) <= 6 && `${Math.abs(x)} to the ${x > 0 ? "right" : "left"}`,
+      Math.abs(y) >= 1.5 && Math.abs(y) <= 6 && `${Math.abs(y)} too ${y > 0 ? "low" : "high"}`].filter(Boolean);
     return off.length ? [`${name(e)}: what is inside sits ${off.join(" and ")}`] : [];
   });
 
@@ -159,17 +198,19 @@ var look = (() => {
       }
     }
     const near = [], used = [];
+    // 12, 13 and 14 used often are a scale; one 13 among many 14s, or 12 beside 12.8, is a slip.
+    const slip = (a, b, by, most) => by <= most && (by < most / 2 || (Math.min(a.length, b.length) <= 2 && Math.max(a.length, b.length) >= 3));
     for (const kind of ["text size", "corner"]) {
       const list = [...counts[kind]].sort((a, b) => a[0] - b[0]);
       if (list.length) used.push(`${kind}: ${list.map(([v, l]) => `${v} (${l.length})`).join(", ")}`);
-      for (let i = 1; i < list.length; i++) if (list[i][0] - list[i - 1][0] <= 1)
+      for (let i = 1; i < list.length; i++) if (slip(list[i - 1][1], list[i][1], list[i][0] - list[i - 1][0], 1))
         near.push(`${kind} ${list[i - 1][0]} (${list[i - 1][1].length}, ${name(list[i - 1][1][0])}) and ${list[i][0]} (${list[i][1].length}, ${name(list[i][1][0])})`);
     }
     const list = [...counts.colour];
     used.push(`colours: ${list.length}`);
     list.forEach(([a, x], i) => list.slice(i + 1).forEach(([b, y]) => {
       const [p, q] = [colour(a), colour(b)];
-      if (p.length === q.length && p.length > 2 && (p[3] ?? 1) === (q[3] ?? 1) && Math.max(...[0, 1, 2].map(k => Math.abs(p[k] - q[k]))) <= 6)
+      if (p.length === q.length && p.length > 2 && (p[3] ?? 1) === (q[3] ?? 1) && slip(x, y, Math.max(...[0, 1, 2].map(k => Math.abs(p[k] - q[k]))), 6))
         near.push(`colour ${a} (${x.length}, ${name(x[0])}) and ${b} (${y.length}, ${name(y[0])})`);
     }));
     return { near, used };
@@ -179,15 +220,16 @@ var look = (() => {
     const out = [], wide = document.documentElement;
     if (wide.scrollWidth > innerWidth) out.push(`the page is ${wide.scrollWidth - innerWidth} wider than the window`);
     for (const e of things) {
-      const s = getComputedStyle(e);
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
-      if (/hidden|clip/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1 && e.innerText?.trim()) out.push(`${name(e)}: ${e.scrollWidth - e.clientWidth} cut off at the side`);
-      if (/hidden|clip/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 1 && e.innerText?.trim()) out.push(`${name(e)}: ${e.scrollHeight - e.clientHeight} cut off below`);
+      const s = getComputedStyle(e), decided = s.textOverflow === "ellipsis" || (s.webkitLineClamp && s.webkitLineClamp !== "none");
+      if (!hasText(e) || decided || /^(INPUT|TEXTAREA|SELECT)$/.test(e.tagName)) continue;
+      if (/hidden|clip/.test(s.overflowX) && e.scrollWidth > e.clientWidth + 1) out.push(`${name(e)}: ${e.scrollWidth - e.clientWidth} cut off at the side`);
+      if (/hidden|clip/.test(s.overflowY) && e.scrollHeight > e.clientHeight + 3) out.push(`${name(e)}: ${e.scrollHeight - e.clientHeight} cut off below`);
     }
     return out;
   };
 
   const images = things => things.filter(e => e.tagName === "IMG").flatMap(e => {
+    if (!e.complete) return [];
     if (!e.naturalWidth) return [`${name(e)} ${e.currentSrc.split("/").pop().slice(0, 40)}: did not load`];
     const r = e.getBoundingClientRect(), fit = getComputedStyle(e).objectFit, out = [];
     const bend = (r.width / r.height) / (e.naturalWidth / e.naturalHeight);
@@ -196,10 +238,12 @@ var look = (() => {
     return out;
   });
 
-  const blurred = things => things.filter(e => /^(svg|IMG|CANVAS)$/i.test(e.tagName) || parseFloat(getComputedStyle(e).borderTopWidth) > 0).flatMap(e => {
-    const r = e.getBoundingClientRect(), off = v => { const p = v * devicePixelRatio; return Math.abs(p - Math.round(p)) > 0.1; };
-    return off(r.left + scrollX) || off(r.top + scrollY) ? [`${name(e)} starts at ${round(r.left + scrollX)}, ${round(r.top + scrollY)}`] : [];
-  });
+  const blurred = things => {
+    const icons = things.filter(e => /^(svg|IMG|CANVAS)$/i.test(e.tagName) && e.getBoundingClientRect().width <= 64);
+    const off = icons.filter(e => { const r = e.getBoundingClientRect();
+      return [r.left + scrollX, r.top + scrollY].some(v => { const p = v * devicePixelRatio; return Math.abs(p - Math.round(p)) > 0.1; }); });
+    return off.length ? [`${off.length} of ${icons.length} small pictures and icons, such as ${name(off[0])}: enlarge one with --pixels`] : [];
+  };
 
   const words = () => {
     const text = document.body.innerText, out = [];
@@ -212,14 +256,16 @@ var look = (() => {
   };
 
   const report = () => {
-    const things = all(), boxes = things.filter(e => drawn(e) || hasText(e)).map(e => ({ e, r: inkBox(e) })).filter(x => x.r.width);
-    const { gaps, sizes, lines } = rows(things), { near, used } = values(things);
+    const things = all(), parents = [document.body, ...things].filter(e => !e.closest("svg"));
+    const { gaps, sizes, lines } = rows(parents), { near, used } = values(things);
     const out = [
-      ...section("Edges that almost line up", [...edges(boxes, "left"), ...edges(boxes.filter(x => drawn(x.e)), "right")]),
-      ...section("Uneven gaps", gaps), ...section("Different from its twins", twins(things)), ...section("Out of line in a row", lines), ...section("Almost the same size", sizes),
-      ...section("Not in the middle", centred(things)), ...section("Corners inside corners", corners(things)),
+      ...section("Edges that almost line up", edges(parents)),
+      ...section("Uneven gaps", gaps), ...section("Different from its twins", twins(parents)), ...section("Out of line in a row", lines), ...section("Almost the same size", sizes),
+      ...section("Different from its kind", kinds(things)), ...section("Not in the middle", centred(things)), ...section("Corners inside corners", corners(things)),
       ...section("Almost the same value", near), ...section("Cut off", cut(things)), ...section("Pictures", images(things)),
       ...section("Between two pixels, may look blurred", blurred(things)), ...section("Words", words())];
+    const frames = things.filter(e => e.tagName === "IFRAME").length;
+    if (frames) out.push(`Not measured: what is inside ${frames} frame${frames > 1 ? "s" : ""}. Open its address on its own.`);
     return [`${things.length} things at ${innerWidth} x ${innerHeight}, screen scale ${devicePixelRatio}. In use: ${used.join("; ")}.`,
       ...(out.length ? out : ["Nothing almost matches."])].join("\n");
   };

@@ -14,7 +14,10 @@ Read the first part and the part for the kind of work.
 ## Screens and sites
 
 - **Movement:** nothing jumps when a label changes, a counter grows, a picture loads, a scrollbar appears or a state changes. The first letter typed stands where the hint stood.
-- **States:** hover, pressed, focus, selected and disabled exist, can be told apart and look alike on things of the same kind. An open menu keeps its button marked.
+- **States:** hover, pressed, focus, selected, disabled and busy can be told apart and look alike on things of the same kind. An open menu keeps its button marked.
+- **Cards side by side:** the same part stands at the same height in each of them, also when one text is a line longer.
+- **Dark and light:** in each theme look at every logo, icon and field. What has a colour of its own stays behind when the theme changes.
+- **Rounded boxes:** what is inside, such as a marked last row, does not stick out at the corners.
 - **Icons beside text:** same height and weight as the text, on its middle line, the same gap everywhere.
 - **Corners inside corners:** the inner one is smaller by the gap between them.
 - **Lines:** one thickness, no double line where two boxes touch.

@@ -131,11 +131,19 @@ class Page:
 
     def call(self, method, **values):
         self.count += 1
-        self.socket.send(json.dumps({"id": self.count, "method": method, "params": values}))
+        mine = self.count
+        self.socket.send(json.dumps({"id": mine, "method": method, "params": values}))
         while True:
-            answer = json.loads(self.socket.receive())
+            try:
+                answer = json.loads(self.socket.receive())
+            except TimeoutError:
+                raise OSError("the page did not answer for 30 seconds") from None
             self.loaded = self.loaded or answer.get("method") == "Page.loadEventFired"
-            if answer.get("id") == self.count:
+            if answer.get("method") == "Page.javascriptDialogOpening":  # the page stands still until somebody answers
+                print(f"The page asked: {answer['params'].get('message', '')[:80]} (answered with OK)")
+                self.count += 1
+                self.socket.send(json.dumps({"id": self.count, "method": "Page.handleJavaScriptDialog", "params": {"accept": True}}))
+            if answer.get("id") == mine:
                 if "error" in answer:
                     raise OSError(f"{method}: {answer['error'].get('message')}")
                 return answer["result"]
@@ -232,20 +240,31 @@ GRID = """(times => { document.getElementById("look-grid")?.remove(); if (!times
   document.documentElement.append(g); })"""
 
 
+def own_width(path):
+    """An SVG without a width of its own is as wide as its viewBox says; 0 means that the browser knows."""
+    if path.suffix.lower() != ".svg":
+        return 0
+    head = re.search(r"<svg\b[^>]*>", path.read_text(encoding="utf-8", errors="replace"))
+    if not head or re.search(r"""\swidth\s*=\s*["'][\d.]+(px)?["']""", head[0]):
+        return 0
+    box = re.search(r"""viewBox\s*=\s*["']\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)""", head[0])
+    return float(box[1]) if box else 0
+
+
 def sheet(pictures, times):
     """A page that shows each picture as it looks on screens of different scales, then enlarged on a light and a dark ground."""
     rows = []
     for path in pictures:
-        address = html.escape(path.as_uri())
+        address, wide = html.escape(path.as_uri()), own_width(path)
         drawn = " class=pixels" if path.suffix.lower() != ".svg" else ""
-        real = "".join(f'<figure><img src="{address}" data-times="{scale}"><figcaption>{scale:.0%}</figcaption></figure>' for scale in SCREEN_SCALES)
-        grounds = "".join(f'<div class={ground}><div class=real>{real}</div><img src="{address}"{drawn}></div>' for ground in ("light", "dark"))
+        real = "".join(f'<figure><img src="{address}" data-wide="{wide}" data-times="{scale}"><figcaption>{scale:.0%}</figcaption></figure>' for scale in SCREEN_SCALES)
+        grounds = "".join(f'<div class={ground}><div class=real>{real}</div><img src="{address}" data-wide="{wide}"{drawn}></div>' for ground in ("light", "dark"))
         rows.append(f"<section><h2>{html.escape(path.name)}</h2><div class=grounds>{grounds}</div></section>")
     return f"""<!doctype html><meta charset=utf-8><style>body{{font:13px system-ui;margin:16px;background:#fff;color:#222}}
       h2{{font-size:13px;margin:0 0 8px}} section{{margin:0 0 24px}} .grounds{{display:flex}} .grounds>div{{padding:16px}}
       .real{{display:flex;gap:24px;align-items:end;margin-bottom:16px}} figure{{margin:0}} figcaption{{margin-top:4px;opacity:.7}}
       .dark{{background:#222;color:#eee}} img{{display:block}} .pixels{{image-rendering:pixelated}}</style>{''.join(rows)}
-      <script>onload = () => {{ for (const i of document.images) {{ const w = i.naturalWidth || 24;
+      <script>onload = () => {{ for (const i of document.images) {{ const w = +i.dataset.wide || i.naturalWidth || 24;
         i.style.width = (i.dataset.times ? w * i.dataset.times : Math.min(w * {times}, 640)) + "px"; }} }}</script>"""
 
 
@@ -330,8 +349,14 @@ def main(argv=None):
             made.write_text(sheet(files, given.times), encoding="utf-8")
             page.open(made.as_uri())
             whole(page, out, "sheet")
-            return 0
+            broken = page.run("[...new Set([...document.images].filter(i => !i.naturalWidth).map(i => decodeURIComponent(i.src.split('/').pop())))]")
+            if broken:
+                print(f"look: not a picture the browser can show: {', '.join(broken)}", file=sys.stderr)
+            return 2 if broken else 0
         page.open(files[0].as_uri() if files[0] else names[0])
+        page.run("""(async () => { for (let y = 0, n = 0; y < document.documentElement.scrollHeight && n < 30; y += innerHeight, n++) {
+            scrollTo({top: y, behavior: "instant"}); await new Promise(done => setTimeout(done, 60)); } scrollTo({top: 0, behavior: "instant"}); })()""")
+        page.wait(200)  # pictures that wait until they are scrolled to are there now
         measure = (HERE / "measure.js").read_text(encoding="utf-8")
         before = page.run(f"{measure}; look.places()") if given.moved else None
         for step in given.do:

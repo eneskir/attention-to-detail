@@ -25,7 +25,7 @@ The eye misses 2 pixels, a number does not. Beside this file is `look.py`. It us
 | list what almost matches | `python <this folder>/look.py <page or address> --measure` |
 | enlarge a part, with the pixel grid | `... --zoom ".toolbar" --times 8 --grid` |
 | see the real pixels, blur included | `... --zoom ".toolbar" --pixels --scale 1.25` |
-| see what moves when something is pressed | `... --do "click:#save" --moved` |
+| see what moves when something is pressed or busy | `... --do "click:#save" --moved` |
 | see a state | `... --do "hover:#save"`, also `hold:`, `focus:`, `type:`, `press:Tab` |
 | see icons at real size and enlarged | `python <this folder>/look.py icons/*.svg --times 20` |
 
@@ -47,7 +47,9 @@ Look at every piece twice: enlarged 8 to 20 times, and at its real size. Never j
 - Move the odd one to the rule, not the rule to the odd one.
 - **Look again after every fix, just as closely.** A fix often leaves a new small step beside it. Go on until a full look finds nothing new, three rounds at most, then say what is left.
 - Look at the neighbours and the other states of what you changed. Run the project's tests if it has any.
-- If a fix would change what the user picked, or the whole layout, do not make it. Put it under "For you".
+- **Repair, never add.** A state that is there and looks wrong is yours. What was never there is not: a hover effect, a button that switches itself off, a new label, other logic. Put it under "For you".
+- Something breaks at a size people use (cut off, on top of something else, wider than the screen)? Make the smallest repair that keeps the arrangement: let it wrap, shrink or scroll in its own box. If only another arrangement helps, put it under "For you".
+- If a fix would change what the user picked, or the layout, do not make it. Put it under "For you".
 - Work that is already approved, printed or handed over: only report.
 
 ## 5. Report

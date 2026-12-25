@@ -33,6 +33,14 @@ class PartsTest(unittest.TestCase):
         after = {"a": [0, 0, 10.2, 10], "b": [12, 20, 10, 10], "d": [0, 0, 1, 1]}
         self.assertEqual(look.moved(before, after), ["  b: left 0 to 12", "  gone: c", "  new: d"])
 
+    def test_width_of_an_svg(self):
+        with tempfile.TemporaryDirectory() as folder:
+            icon = Path(folder) / "a.svg"
+            for head, wide in (('<svg viewBox="0 0 24 20">', 24), ('<svg width="16" viewBox="0 0 24 20">', 0), ("<svg>", 0),
+                               ('<svg stroke-width="2" viewBox="0 0 32 32">', 32)):
+                icon.write_text(head, encoding="utf-8")
+                self.assertEqual(look.own_width(icon), wide, head)
+
     def test_wrong_calls_say_why(self):
         for given in (["missing.html"], [str(PAGES / "clean.html"), str(PAGES / "slips.html")], ["*.nothing"],
                       [str(PAGES / "clean.html"), "--times", "100"]):
@@ -64,6 +72,30 @@ class BrowserTest(unittest.TestCase):
 
     def test_a_clean_page(self):
         self.assertIn("Nothing almost matches.", self.look(PAGES / "clean.html", "--measure")[0])
+
+    def test_what_is_no_slip(self):
+        """Text for screen readers, words in a sentence, a type scale, shortened names and centred text are left alone."""
+        self.assertIn("Nothing almost matches.", self.look(PAGES / "decided.html", "--measure")[0])
+
+    def test_web_components_and_frames(self):
+        said, _ = self.look(PAGES / "parts.html", "--measure")
+        self.assertIn("13 between", said)
+        self.assertIn("inside 1 frame.", said)
+
+    def test_the_same_kind_far_apart(self):
+        said, _ = self.look(PAGES / "parts.html", "--measure")
+        self.assertRegex(said, "#odd .*is 34 high, 36 in others")
+        self.assertRegex(said, "#askew .*has 22 inside at the left, 24 in others")
+
+    def test_a_page_that_asks(self):
+        said, _ = self.look(PAGES / "parts.html", "--do", "click:#ask", "--moved")
+        self.assertIn("The page asked: Sure?", said)
+        self.assertIn("#ask: width", said)
+
+    def test_a_broken_picture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "broken.svg").write_text("not a picture", encoding="utf-8")
+            self.assertIn("broken.svg", self.look(Path(folder) / "broken.svg", code=2)[0])
 
     def test_what_moves(self):
         said, _ = self.look(PAGES / "slips.html", "--do", "click:#save", "--moved")
