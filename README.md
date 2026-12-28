@@ -1,5 +1,7 @@
 # attention-to-detail
 
+> **This skill has moved.** It lives with all the others in [one repository](https://github.com/eneskir/one-braincell-addons/tree/main/skills/attention-to-detail) and is kept up to date there.
+
 Say "atd" and your AI coding tool goes over finished design work for the small things nobody notices at first: a gap of 13 where the others are 16, a heading 2 pixels off the edge, a hair-thin line inside an icon, a button that jumps when its label changes.
 
 > **You:** atd on the toolbar icons
