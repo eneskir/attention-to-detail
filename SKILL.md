@@ -43,6 +43,7 @@ The list shows places to look at, not mistakes. Look at each one before you call
 
 Look at every piece twice: enlarged 8 to 20 times, and at its real size. Never judge from the whole screen alone. Go through [checks.md](checks.md), the part for this kind of work.
 
+- **One kind at a time, over the whole piece:** gaps, then corners, then edges, then icons, then words. Who looks for everything at once misses most of it.
 - **Write down everything you see.** Seeing something and passing over it without a word is the worst slip of all. Small is no reason to leave it out, "I left it because" is fine.
 - **One found, look for its family.** A notch in one icon: check all the others for notches. A gap that is off on one screen: check the same gap on every screen.
 - **Trust the eye over the number where shapes trick it.** A triangle in a circle, a round letter beside a flat one and an icon beside text often need to be off by the number to look right. If it looks right at real size, leave it and say so.
